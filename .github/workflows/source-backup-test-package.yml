@@ -1,0 +1,30 @@
+name: LX-M Windows test package
+
+on:
+  push:
+    branches: [ci/source-backup-compat]
+
+permissions:
+  contents: read
+
+env:
+  IS_CI: 'true'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Get npm cache directory
+        shell: pwsh
+        run: echo "NPM_CACHE=$(npm config get cache)" >> $env:GITHUB_ENV
+      - uses: ./.github/actions/setup
+        env:
+          NPM_CACHE: ${{ env.NPM_CACHE }}
+      - run: npm run build
+      - run: npm run pack:win:setup:x64
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build/*-x64-Setup.exe
+          archive: false
+          if-no-files-found: error
