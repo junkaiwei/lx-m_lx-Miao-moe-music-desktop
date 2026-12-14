@@ -26,6 +26,7 @@ function fixture(respond, cookieOverrides = {}) {
     '@renderer/utils/musicSdk/mg/musicInfo': { filterMusicInfoListV5: items => items },
     '@renderer/utils/musicSdk/utils': { toMD5: md5 },
     '../ipc': { updateSetting: async settings => { Object.assign(appSetting, settings) } },
+    './cookieManager': manager,
     '@renderer/utils/request': {
       httpFetch(url, options) {
         requests.push({ url, options })
@@ -33,8 +34,29 @@ function fixture(respond, cookieOverrides = {}) {
       },
     },
   })
+  const authReports = []
+  let qqVersion = 0
+  let contextAvailable = true
+  const qqIPC = {
+    getQQLoginContext: async() => {
+      if (!contextAvailable) throw new Error('IPC unavailable')
+      return {
+        version: qqVersion,
+        cookieTag: createHash('sha256').update(appSetting['cookie.tx'] ?? '').digest('hex'),
+        state: 'valid',
+        pending: false,
+      }
+    },
+    reportQQAuthFailure: async context => { authReports.push(context); return null },
+  }
+  Object.assign(imports, { './ipc': qqIPC, '../ipc': { ...imports['../ipc'], ...qqIPC } })
   const { openRemotePlaylist } = load('src/renderer/utils/playlistWriteback/api.ts')
-  return { requests, appSetting, open: source => openRemotePlaylist({ source, remoteId: '123', snapshot: { name: 'My list', tracks: [] } }) }
+  return {
+    requests, appSetting, authReports,
+    replaceQQSession: () => { qqVersion++ },
+    disableQQContext: () => { contextAvailable = false },
+    open: source => openRemotePlaylist({ source, remoteId: '123', snapshot: { name: 'My list', tracks: [] } }),
+  }
 }
 
 const wyRead = (options, overrides = {}) => {
@@ -148,6 +170,27 @@ test('QQ resolves the playlist directory and uses numeric song IDs rather than m
   await assert.rejects(session.rename('Name'), error => error.code === 'unsupported')
 })
 
+test('QQ write denial reports authentication without replay; a replaced session cannot dispatch a write', async() => {
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return response({ code: 0, data: { disslist: [{ tid: 123, diss_name: 'My list' }] } })
+    const { req } = JSON.parse(options.body)
+    if (req.method === 'CgiGetDiss') return response({ code: 0, req: { code: 0, data: { dirinfo: { dirid: 9, title: 'My list' }, songlist: [], total_song_num: 0 } } })
+    return response({ code: 0, req: { code: 1000 } })
+  })
+  const session = await f.open('tx')
+  const track = { key: 'mid12', songId: '12', songType: 1 }
+  await assert.rejects(() => session.add([track]), error => error.code === 'login')
+  assert.equal(f.authReports.length, 1)
+  const sends = () => f.requests.filter(record => record.options.body && JSON.parse(record.options.body).req.method === 'AddSonglist').length
+  assert.equal(sends(), 1)
+  f.replaceQQSession()
+  await assert.rejects(() => session.add([track]), error => error.code === 'login')
+  assert.equal(sends(), 1)
+  f.disableQQContext()
+  await assert.rejects(() => f.open('tx'), /IPC unavailable/)
+  assert.equal(sends(), 1)
+})
+
 test('Kugou signs writes, adds hashes and deletes playlist-scoped file IDs', async() => {
   const hash = 'a'.repeat(32)
   const { open, requests } = fixture((url, options) => {
@@ -212,4 +255,94 @@ test('missing credentials cannot start requests', async() => {
   const { open, requests } = fixture(() => { throw Error('must not request') }, { wy: '', tx: '', kg: '', mg: '' })
   for (const source of Object.keys(cookies)) await assert.rejects(open(source), error => error.code === 'login')
   assert.equal(requests.length, 0)
+})
+
+const qqWritebackResponse = data => response({ code: 0, req: { code: 0, data } })
+const qqOwnList = () => response({ code: 0, data: { disslist: [{ tid: 123, diss_name: 'My list' }] } })
+const qqTrack = { key: 'mid12', songId: '12', songType: 1 }
+const qqDetail = songs => qqWritebackResponse({
+  dirinfo: { dirid: 9, title: 'My list' }, songlist: songs, total_song_num: songs.length,
+})
+const musicKey = 'test-renewed'
+
+for (const action of ['add', 'remove']) {
+  test(`QQ ${action} completes after same-account renewal during the write, without replay`, async t => {
+    const original = { id: 12, mid: 'mid12', type: 1 }
+    let remote = action === 'add' ? [] : [original]
+    let local = { source: 'tx', remoteId: '123', snapshot: { name: 'My list', tracks: action === 'add' ? [] : [qqTrack] } }
+    let saved = null
+    let outcome
+    const calls = []
+    const f = fixture((url, options) => {
+      if (url.includes('fcg_user_created_diss')) return qqOwnList()
+      const { comm, req } = JSON.parse(options.body)
+      calls.push({ method: req.method, key: comm.authst, cookie: options.headers.Cookie })
+      if (req.method === 'CgiGetDiss') return qqDetail(remote)
+      assert.equal(req.method, action === 'add' ? 'AddSonglist' : 'DelSonglist')
+      remote = action === 'add' ? [original] : []
+      f.appSetting['cookie.tx'] = `uin=7; qqmusic_key=${musicKey}`
+      return qqWritebackResponse({ retCode: 0 })
+    })
+    const { createWritebackEngine } = createLoader()('src/renderer/utils/playlistWriteback/engine.ts')
+    const engine = createWritebackEngine({
+      load: async() => saved,
+      save: async state => { saved = state },
+      local: async() => local,
+      status: (_id, status) => { outcome = status },
+      open: async list => f.open(list.source),
+    })
+    t.after(() => engine.dispose())
+    await engine.setEnabled('list', true)
+    local = { ...local, snapshot: { ...local.snapshot, tracks: action === 'add' ? [qqTrack] : [] } }
+    await engine.run('list')
+    const writes = calls.filter(call => call.method !== 'CgiGetDiss')
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].key, 'test-session')
+    assert.equal(calls.at(-1).method, 'CgiGetDiss')
+    assert.equal(calls.at(-1).key, musicKey)
+    assert(calls.at(-1).cookie.includes(`qqmusic_key=${musicKey}`))
+    assert.equal(outcome.state, 'success')
+    assert.equal(saved.lists.list.inFlight, undefined)
+    assert.equal(saved.lists.list.remote.tracks.length, remote.length)
+  })
+}
+
+test('QQ retries only a read denied after a concurrent renewal already installed a new key', async() => {
+  let rotateDuringRead = false
+  const calls = []
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    const { comm, req } = JSON.parse(options.body)
+    calls.push(comm.authst)
+    assert.equal(req.method, 'CgiGetDiss')
+    if (rotateDuringRead && comm.authst === 'test-session') {
+      f.appSetting['cookie.tx'] = `uin=7; qqmusic_key=${musicKey}`
+      return response({ code: 0, req: { code: 1000 } })
+    }
+    return qqDetail([])
+  })
+  const session = await f.open('tx')
+  rotateDuringRead = true
+  assert.deepEqual((await session.read()).tracks, [])
+  assert.deepEqual(calls, ['test-session', 'test-session', musicKey])
+})
+
+test('QQ rejects a late write reply after the login version changed even when the old cookie is restored', async() => {
+  let writes = 0
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    const { req } = JSON.parse(options.body)
+    if (req.method === 'CgiGetDiss') return qqDetail([])
+    writes++
+    f.appSetting['cookie.tx'] = 'uin=8; qqmusic_key=different-session'
+    f.replaceQQSession()
+    f.appSetting['cookie.tx'] = cookies.tx
+    f.replaceQQSession()
+    return qqWritebackResponse({ retCode: 0 })
+  })
+  const session = await f.open('tx')
+  await assert.rejects(session.add([qqTrack]), error => error.code === 'login')
+  assert.equal(writes, 1)
+  await assert.rejects(session.read(), error => error.code === 'login')
+  assert.equal(writes, 1)
 })
