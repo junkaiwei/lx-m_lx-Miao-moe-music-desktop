@@ -132,47 +132,45 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
     if (!own.some(playlist => playlist.id === id)) throw new WritebackError('owner')
     const cgi = async(module: string, method: string, param: Record<string, unknown>, readOnly = false) => queuePlatformRequest(source, async() => {
       const credentials = await getQQRequest()
-      const send = async({ context, cookie: currentCookie, key }: typeof credentials) => {
+      const send = async({ cookie: currentCookie, key }: typeof credentials) => {
         let gtk = 5381
         for (const ch of key) gtk += (gtk << 5) + ch.charCodeAt(0)
         gtk &= 0x7fffffff
         assertActive()
         if (currentCookie !== getCookie('tx')) throw new WritebackError('login')
-        try {
-          const { body } = await fetchResponse('https://u.y.qq.com/cgi-bin/musicu.fcg', {
-            method: 'post',
-            timeout: 15000,
-            qqAuth: true,
-            sensitive: true,
-            follow_max: 0,
-            headers: { Cookie: qqWebRequestCookie(currentCookie), Referer: 'https://y.qq.com/', Origin: 'https://y.qq.com', 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              comm: { ct: 24, cv: 4747474, uin: ownerId, authst: key, g_tk: gtk, g_tk_new_20200303: gtk, format: 'json', platform: 'yqq.json', tmeLoginType: platform === 'wechat' ? 1 : 2 },
-              req: { module, method, param },
-            }),
-          })
-          if (body?.code === 1000 || body?.req?.code === 1000) throw new QQAuthenticationError()
-          await assertQQSession()
-          if (body?.code !== 0 || body?.req?.code !== 0 || !body.req.data) throw new WritebackError('failed')
-          return body.req.data
-        } catch (error) {
-          if (error instanceof QQAuthenticationError) void recoverQQCredential(context)
-          throw error
-        }
+        const { body } = await fetchResponse('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+          method: 'post',
+          timeout: 15000,
+          qqAuth: true,
+          sensitive: true,
+          follow_max: 0,
+          headers: { Cookie: qqWebRequestCookie(currentCookie), Referer: 'https://y.qq.com/', Origin: 'https://y.qq.com', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            comm: { ct: 24, cv: 4747474, uin: ownerId, authst: key, g_tk: gtk, g_tk_new_20200303: gtk, format: 'json', platform: 'yqq.json', tmeLoginType: platform === 'wechat' ? 1 : 2 },
+            req: { module, method, param },
+          }),
+        })
+        if (body?.code === 1000 || body?.req?.code === 1000) throw new QQAuthenticationError()
+        await assertQQSession()
+        if (body?.code !== 0 || body?.req?.code !== 0 || !body.req.data) throw new WritebackError('failed')
+        return body.req.data
       }
 
       try {
         return await send(credentials)
       } catch (error) {
         if (!(error instanceof QQAuthenticationError)) throw error
+        const recovery = recoverQQCredential(credentials.context)
         if (readOnly) {
+          // Verification must wait for the replacement key, not replay the confirmed write.
+          await recovery
           const current = await getQQRequest()
-          if (current.context.cookieTag !== credentials.context.cookieTag) {
+          if (current.key !== credentials.key) {
             try { return await send(current) } catch (retryError) {
               if (!(retryError instanceof QQAuthenticationError)) throw retryError
             }
           }
-        }
+        } else void recovery
         throw new WritebackError('login')
       }
     })
