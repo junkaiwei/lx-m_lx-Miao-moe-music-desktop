@@ -1368,8 +1368,6 @@
   "user_api__btn_remove": "Remove",
   "user_api__remove_inline_title": "Delete source",
   "user_api__remove_inline_question": "Delete “{name}”?",
-  "user_api__remove_inline_active": "The player will switch to another available source automatically.",
-  "user_api__remove_inline_last": "No other source is available. Deleting this source will leave no source selected.",
   "user_api__remove_inline_button": "Delete",
   "user_api__import_file": "Choose LX / MusicFree custom source files",
   "user_api__init_failed_alert": "Failed to initialize Music API \"{name}\": ",

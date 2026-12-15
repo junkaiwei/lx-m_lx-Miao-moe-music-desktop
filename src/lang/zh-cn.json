@@ -1369,8 +1369,6 @@
   "user_api__btn_remove": "移除",
   "user_api__remove_inline_title": "删除音源",
   "user_api__remove_inline_question": "确定删除「{name}」吗？",
-  "user_api__remove_inline_active": "删除后会自动切换至其他可用音源。",
-  "user_api__remove_inline_last": "没有其他可用音源，删除后将清空当前音源。",
   "user_api__remove_inline_button": "删除",
   "user_api__import_file": "选择 LX / MusicFree 自定义源文件",
   "user_api__init_failed_alert": "自定义源「{name}」初始化失败：",
