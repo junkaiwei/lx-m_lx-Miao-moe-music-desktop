@@ -40,6 +40,7 @@ const engine = createWritebackEngine({
 
 export const initPlaylistWriteback = engine.init
 export const setPlaylistWriteback = engine.setEnabled
+export const getPlaylistWritebackPreference = engine.getPreference
 export const retryPlaylistWriteback = engine.run
 export const refreshBoundPlaylist = engine.refresh
 export const startPlaylistWriteback = engine.start

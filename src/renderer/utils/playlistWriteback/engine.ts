@@ -210,24 +210,51 @@ export const createWritebackEngine = (deps: Dependencies) => {
     }
     if (removed) await save()
   }
-  const setEnabled = async(id: string, enabled: boolean) => {
+  const getPreference = async(id: string, source: string, remoteId: string) => {
+    await init()
+    const saved = bindings[id]
+    if (saved?.source === source && saved.remoteId === remoteId) return { enabled: saved.enabled, ownerId: saved.ownerId }
+  }
+
+  const setEnabled = async(
+    id: string,
+    enabled: boolean,
+    expected?: { source: string, remoteId: string, ownerId: string, check?: () => void },
+  ) => {
     await init()
     // Stop subsequent requests immediately, including during an in-flight batch.
-    if (!enabled && bindings[id]) bindings[id].enabled = false
+    if (!expected && !enabled && bindings[id]) bindings[id].enabled = false
     await serialize(id, async() => {
-      if (!enabled) {
+      if (!expected && !enabled) {
         if (bindings[id]) bindings[id].enabled = false
         await save()
         report(id, 'idle')
         return
       }
+      expected?.check?.()
       const local = await deps.local(id)
+      expected?.check?.()
       if (!local) throw new WritebackError('unsupported')
+      const previous = bindings[id]
+      if (expected && (local.source !== expected.source || local.remoteId !== expected.remoteId ||
+        (previous && (previous.source !== expected.source || previous.remoteId !== expected.remoteId || previous.ownerId !== expected.ownerId)))) throw new WritebackError('owner')
       const session = await deps.open(local)
+      expected?.check?.()
+      if (expected && session.ownerId !== expected.ownerId) throw new WritebackError('owner')
       const remote = await session.read()
+      expected?.check?.()
       session.assertActive()
       const current = await deps.local(id)
+      expected?.check?.()
       if (!current || current.source !== local.source || current.remoteId !== local.remoteId || !snapshotEqual(local.snapshot, current.snapshot)) throw new WritebackError('pending')
+      session.assertActive()
+      if (expected && (previous?.enabled === enabled || (!previous && !enabled))) return
+      if (!enabled && previous) {
+        previous.enabled = false
+        try { await save() } catch (error) { previous.enabled = true; throw error }
+        report(id, 'idle')
+        return
+      }
       bindings[id] = {
         enabled: true,
         source: local.source,
@@ -292,5 +319,5 @@ export const createWritebackEngine = (deps: Dependencies) => {
     timers.clear()
     differences.clear()
   }
-  return { init, start, changed, run, setEnabled, refresh, dispose }
+  return { init, start, changed, run, setEnabled, getPreference, refresh, dispose }
 }

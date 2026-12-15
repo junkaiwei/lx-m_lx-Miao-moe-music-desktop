@@ -11,6 +11,8 @@ import {
   getServerDevices,
   removeServerDevice,
 } from '@main/modules/sync'
+import type { PendingPlaylistPreferences, PlaylistPreferencesAction } from '@common/desktopPlaylistPrefs'
+import { runWebDAVPlaylistPreferences } from '@main/modules/webdav/playlistPreferences'
 import { sendEvent } from '../main'
 import { getWebDAVLastResult, readWebDAVSourceBackup, runWebDAV } from '@main/modules/webdav'
 
@@ -21,6 +23,7 @@ export default () => {
   mainHandle<LX.WebDAV.Operation, LX.WebDAV.Result>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_action, async({ params }) => runWebDAV(params))
   mainHandle<LX.WebDAV.Result | null>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_last_result, async() => getWebDAVLastResult())
   mainHandle<string>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_read_source_backup, async() => readWebDAVSourceBackup())
+  mainHandle<PlaylistPreferencesAction, PendingPlaylistPreferences | undefined>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_playlist_preferences, async({ params }) => runWebDAVPlaylistPreferences(params))
   mainHandle<LX.Sync.SyncServiceActions, any>(WIN_MAIN_RENDERER_EVENT_NAME.sync_action, async({ params: data }) => {
     switch (data.action) {
       case 'enable_server':

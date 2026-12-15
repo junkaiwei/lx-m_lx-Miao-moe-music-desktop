@@ -489,3 +489,37 @@ test('WebDAV shares the three public list types while all five Cookie imports st
   assert.equal(f.local.playlists.userList[0].name, 'Renamed on mobile')
   assert.deepEqual(f.local.playlists.userList.slice(1), privateLists)
 })
+
+test('playlist preferences sidecar writes through real DAV client using strong conditions only', async t => {
+  const f = await fixture(t, [])
+  f.settings['sync.webdav.playlistsDirectory'] = 'shared Lists'
+  const run = f.load('src/main/modules/webdav/playlistPreferences.ts').runWebDAVPlaylistPreferences
+  const path = '/dav/shared%20Lists/platform_playlist_preferences.v1.json'
+  const data = { type: 'lx-platform-playlist-preferences', version: 1, selection: {}, entries: [
+    { source: 'tx', remoteId: '21', autoUpdate: true },
+  ] }
+  await run({ action: 'upload', explicitAutoUpdate: ['tx:21'], data })
+  let puts = f.dav.requests.filter(request => request.method === 'PUT')
+  assert.equal(puts[0].path, path)
+  assert.equal(puts[0].headers['if-none-match'], '*')
+  await run({ action: 'upload', explicitAutoUpdate: ['tx:21'], data: { ...data, entries: [{ ...data.entries[0], autoUpdate: false }] } })
+  puts = f.dav.requests.filter(request => request.method === 'PUT')
+  assert.equal(puts.length, 2)
+  assert.match(puts[1].headers['if-match'], /^"[a-f0-9]+"$/)
+  assert.equal(JSON.parse(f.dav.files.get(path)).entries[0].autoUpdate, false)
+  f.dav.control.beforeRequest = req => {
+    if (req.method === 'PUT') f.dav.files.set(path, JSON.stringify({ ...data, entries: [{ ...data.entries[0], autoUpdate: false }] }, null, 2))
+  }
+  await assert.rejects(run({ action: 'upload', explicitAutoUpdate: ['tx:21'], data }), /remote_changed/)
+  assert.equal(f.dav.requests.filter(request => request.method === 'PUT').length, 3, 'do not retry 412')
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method !== 'GET') return false
+    res.writeHead(200, { ETag: 'W/"weak"', 'Last-Modified': 'Wed, 09 Dec 2026 00:00:00 GMT' }).end(f.dav.files.get(path))
+    return true
+  }
+  await assert.rejects(run({ action: 'upload', explicitAutoUpdate: ['tx:21'], data }), /missing_validator/)
+  assert.equal(f.dav.requests.filter(request => request.method === 'PUT').length, 3)
+  const pending = await run({ action: 'download' })
+  assert.equal(pending.data.entries[0].autoUpdate, false)
+  assert.deepEqual(f.local.writes, [])
+})
