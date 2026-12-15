@@ -11,7 +11,7 @@ const cookies = {
   mg: 'mg_auth_uid=7; mg_auth_pacmtoken=test-session',
 }
 
-function fixture(respond, cookieOverrides = {}) {
+function fixture(respond, cookieOverrides = {}, getMusicInfos = async() => []) {
   const appSetting = Object.fromEntries(Object.entries({ ...cookies, ...cookieOverrides }).map(([source, cookie]) => ['cookie.' + source, cookie]))
   const imports = { '@renderer/store/setting': { appSetting } }
   const load = createLoader(imports)
@@ -22,6 +22,7 @@ function fixture(respond, cookieOverrides = {}) {
     '../cookieManager': manager,
     '@renderer/utils': { deduplicationList: items => items, toNewMusicInfo: item => item },
     '@renderer/utils/musicSdk': {},
+    '@renderer/utils/musicSdk/tx/musicInfo': { getMusicInfos },
     '@renderer/utils/musicSdk/wy/utils/crypto': { eapi: (url, params) => ({ url, params }) },
     '@renderer/utils/musicSdk/mg/musicInfo': { filterMusicInfoListV5: items => items },
     '@renderer/utils/musicSdk/utils': { toMD5: md5 },
@@ -440,4 +441,131 @@ test('QQ rejects a late write reply after the login version changed even when th
   assert.equal(writes, 1)
   await assert.rejects(session.read(), error => error.code === 'login')
   assert.equal(writes, 1)
+})
+
+test('QQ writeback retains original desktop wire profile and rejects contradictory accounts before any request', async() => {
+  const f = fixture(url => url.includes('fcg_user_created_diss') ? qqOwnList() : qqDetail([]))
+  await f.open('tx')
+  const request = f.requests.find(({ options }) => options.body)
+  assert.equal(request.url, 'https://u.y.qq.com/cgi-bin/musicu.fcg')
+  let gtk = 5381
+  for (const ch of 'test-session') gtk += (gtk << 5) + ch.charCodeAt(0)
+  gtk &= 0x7fffffff
+  assert.deepEqual(JSON.parse(request.options.body).comm, {
+    ct: 24, cv: 4747474, uin: '7', authst: 'test-session',
+    g_tk: gtk, g_tk_new_20200303: gtk, format: 'json', platform: 'yqq.json', tmeLoginType: 2,
+  })
+  assert.equal(request.options.headers.Origin, 'https://y.qq.com')
+  assert.equal(request.options.headers.Referer, 'https://y.qq.com/')
+  assert.equal(request.options.follow_max, 0)
+
+  const ambiguous = fixture(() => assert.fail('ambiguous QQ credential must not reach the network'), {
+    tx: 'uin=7; qqmusic_uin=8; qqmusic_key=test-session',
+  })
+  await assert.rejects(ambiguous.open('tx'), error => error.code === 'login')
+  assert.equal(ambiguous.requests.length, 0)
+})
+
+test('QQ writeback reads a 1001-song snapshot and splits a 101-song write into two original packets', async() => {
+  const source = Array.from({ length: 1001 }, (_, i) => ({ id: i + 1, mid: 'original' + i, type: 1 }))
+  const pages = []
+  const batches = []
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    const { req } = JSON.parse(options.body)
+    if (req.method === 'CgiGetDiss') {
+      pages.push([req.param.song_begin, req.param.song_num, req.param.dirid])
+      const songs = source.slice(req.param.song_begin, req.param.song_begin + req.param.song_num)
+      return qqWritebackResponse({
+        dirinfo: { dirid: 9, title: 'My list', tid: 123 }, songlist: songs, total_song_num: source.length,
+        hasmore: req.param.song_begin + songs.length < source.length,
+      })
+    }
+    batches.push(req.param)
+    return qqWritebackResponse({ retCode: 0 })
+  })
+  const session = await f.open('tx')
+  const snapshot = await session.read()
+  assert.equal(snapshot.tracks.length, 1001)
+  assert.deepEqual(pages, [[0, 1000, 0], [1000, 1000, 9], [0, 1000, 9], [1000, 1000, 9]])
+  await session.add(Array.from({ length: 101 }, (_, i) => ({ key: 'new' + i, songId: String(5000 + i), songType: 1 })))
+  assert.deepEqual(batches.map(batch => [batch.dirId, batch.tid, batch.v_songInfo.length]), [[9, 123, 100], [9, 123, 1]])
+  assert.equal(batches[1].v_songInfo[0].songType, 1)
+})
+
+test('QQ rejects a changed directory or an impossible final page before allowing a writeback session', async() => {
+  for (const wrongDirectory of [true, false]) {
+    const f = fixture((url, options) => {
+      if (url.includes('fcg_user_created_diss')) return qqOwnList()
+      const { req } = JSON.parse(options.body)
+      assert.equal(req.method, 'CgiGetDiss')
+      const start = req.param.song_begin
+      return qqWritebackResponse({
+        dirinfo: { dirid: start && wrongDirectory ? 10 : 9, title: 'My list' },
+        songlist: [{ id: start + 1, mid: 'mid' + start, type: 1 }],
+        total_song_num: 2,
+        hasmore: true,
+      })
+    })
+    await assert.rejects(f.open('tx'), error => error.code === (wrongDirectory ? 'owner' : 'incomplete'))
+  }
+})
+
+test('QQ write timeout reconciles an already-landed change by reading the remote playlist before any retry', async t => {
+  let remote = []
+  let writes = 0
+  let local = { source: 'tx', remoteId: '123', snapshot: { name: 'My list', tracks: [] } }
+  let saved = null
+  const seen = []
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    const { req } = JSON.parse(options.body)
+    seen.push(req.method)
+    if (req.method === 'CgiGetDiss') return qqDetail(remote)
+    writes++
+    remote = [{ id: 12, mid: 'mid12', type: 1 }]
+    throw Error('fake transport timeout after platform committed')
+  })
+  const { createWritebackEngine } = createLoader()('src/renderer/utils/playlistWriteback/engine.ts')
+  const engine = createWritebackEngine({
+    load: async() => saved,
+    save: async state => { saved = state },
+    local: async() => local,
+    status: () => {},
+    open: async list => f.open(list.source),
+  })
+  t.after(() => engine.dispose())
+  await engine.setEnabled('list', true)
+  local = { ...local, snapshot: { ...local.snapshot, tracks: [qqTrack] } }
+  await engine.run('list')
+  assert.equal(writes, 1)
+  assert(saved.lists.list.inFlight)
+  const firstAttempt = seen.length
+  await engine.run('list')
+  assert.equal(writes, 1)
+  assert(seen.slice(firstAttempt).every(method => method === 'CgiGetDiss'))
+  assert.equal(saved.lists.list.inFlight, undefined)
+  assert.equal(saved.lists.list.local.tracks.length, 1)
+})
+
+test('QQ write resolves missing metadata by exact MID before any write, and rejects a conflicting number', async() => {
+  const names = []
+  const sent = []
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    const { req } = JSON.parse(options.body)
+    if (req.method === 'CgiGetDiss') return qqDetail([])
+    sent.push(req.param.v_songInfo)
+    return qqWritebackResponse({ retCode: 0 })
+  }, {}, async mids => {
+    names.push(...mids)
+    return mids.includes('mid12') ? [{ songmid: 'mid12', songId: 12, songType: 111 }] : []
+  })
+  const session = await f.open('tx')
+  await assert.rejects(session.add([{ key: 'mid12', songId: '13' }]), error => error.code === 'identity')
+  await assert.rejects(session.add([{ key: 'missing' }]), error => error.code === 'identity')
+  assert.deepEqual(sent, [])
+  await session.add([{ key: 'mid12' }])
+  assert.deepEqual(names, ['mid12', 'missing', 'mid12'])
+  assert.deepEqual(sent, [[{ songId: 12, songType: 111 }]])
 })
