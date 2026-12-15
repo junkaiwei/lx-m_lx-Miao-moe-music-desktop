@@ -354,7 +354,7 @@ test('a transient profile failure rechecks the rotated QQ key rather than renewi
       return { cookie: next }
     },
     verify: async cookie => {
-      if (cookie === next) return ++candidateChecks === 1 ? 'unknown' : 'valid'
+      if (cookie === next) return ++candidateChecks <= 2 ? 'unknown' : 'valid'
       return oldRevoked ? 'invalid' : 'valid'
     },
   })
@@ -365,6 +365,12 @@ test('a transient profile failure rechecks the rotated QQ key rather than renewi
   await f.check('timer')
   assert.equal(f.renewCount(), 1)
   assert.equal(candidateChecks, 2)
+  assert.equal(f.currentCookie(), before)
+  assert.equal(f.getSnapshot().state, 'unverified')
+  f.advance(30 * 60_000)
+  await f.check('timer')
+  assert.equal(f.renewCount(), 1)
+  assert.equal(candidateChecks, 3)
   assert.equal(f.currentCookie(), next)
   assert.equal(f.getSnapshot().state, 'valid')
 })

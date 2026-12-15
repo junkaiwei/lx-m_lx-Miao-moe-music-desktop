@@ -17,11 +17,14 @@ function fixture(respond, cookieOverrides = {}, getMusicInfos = async() => []) {
   const load = createLoader(imports)
   const manager = load('src/renderer/utils/cookieManager.ts')
   const requests = []
+  const qqEvents = []
+  const qqLoginVersion = { value: 0 }
   Object.assign(imports, {
+    '@renderer/store/loginStatus': { qqLoginVersion },
     '@renderer/utils/cookieManager': manager,
     '../cookieManager': manager,
     '@renderer/utils': { deduplicationList: items => items, toNewMusicInfo: item => item },
-    '@renderer/utils/musicSdk': {},
+    '@renderer/utils/musicSdk': { tx: { songList: { filterListDetail: items => items.map(item => ({ id: item.mid, source: 'tx', meta: { songId: item.mid } })) } } },
     '@renderer/utils/musicSdk/tx/musicInfo': { getMusicInfos },
     '@renderer/utils/musicSdk/wy/utils/crypto': { eapi: (url, params) => ({ url, params }) },
     '@renderer/utils/musicSdk/mg/musicInfo': { filterMusicInfoListV5: items => items },
@@ -31,6 +34,7 @@ function fixture(respond, cookieOverrides = {}, getMusicInfos = async() => []) {
     '@renderer/utils/request': {
       httpFetch(url, options) {
         requests.push({ url, options })
+        qqEvents.push('http')
         return { promise: Promise.resolve().then(() => respond(url, options)) }
       },
     },
@@ -39,15 +43,19 @@ function fixture(respond, cookieOverrides = {}, getMusicInfos = async() => []) {
   let qqVersion = 0
   let contextAvailable = true
   let recover
+  let afterQQContext
   const qqIPC = {
     getQQLoginContext: async() => {
       if (!contextAvailable) throw new Error('IPC unavailable')
-      return {
+      qqEvents.push('ipc')
+      const snapshot = {
         version: qqVersion,
         cookieTag: createHash('sha256').update(appSetting['cookie.tx'] ?? '').digest('hex'),
         state: 'valid',
         pending: false,
       }
+      if (afterQQContext) await afterQQContext()
+      return snapshot
     },
     reportQQAuthFailure: async context => {
       authReports.push(context)
@@ -57,10 +65,14 @@ function fixture(respond, cookieOverrides = {}, getMusicInfos = async() => []) {
   Object.assign(imports, { './ipc': qqIPC, '../ipc': { ...imports['../ipc'], ...qqIPC } })
   const { openRemotePlaylist } = load('src/renderer/utils/playlistWriteback/api.ts')
   return {
-    requests, appSetting, authReports,
+    requests, appSetting, authReports, qqEvents,
     onQQRecovery: handler => { recover = handler },
+    afterQQContext: handler => { afterQQContext = handler },
     getQQLoginContext: qqIPC.getQQLoginContext,
-    replaceQQSession: () => { qqVersion++ },
+    replaceQQSession: (notifyRenderer = true) => {
+      qqVersion++
+      if (notifyRenderer) qqLoginVersion.value = qqVersion
+    },
     disableQQContext: () => { contextAvailable = false },
     open: (source, mode) => openRemotePlaylist({ source, remoteId: '123', snapshot: { name: 'My list', tracks: [] } }, mode),
   }
@@ -693,7 +705,7 @@ test('QQ write timeout reconciles an already-landed change by reading the remote
   assert.equal(saved.lists.list.local.tracks.length, 1)
 })
 
-test('QQ write resolves missing metadata by exact MID before any write, and rejects a conflicting number', async() => {
+test('QQ defaults an existing numeric ID to type 0 and resolves only missing IDs by exact MID', async() => {
   const names = []
   const sent = []
   const f = fixture((url, options) => {
@@ -708,10 +720,133 @@ test('QQ write resolves missing metadata by exact MID before any write, and reje
   })
   const session = await f.open('tx')
   await session.read()
-  await assert.rejects(session.add([{ key: 'mid12', songId: '13' }]), error => error.code === 'identity')
   await assert.rejects(session.add([{ key: 'missing' }]), error => error.code === 'identity')
   assert.deepEqual(sent, [])
-  await session.add([{ key: 'mid12' }])
-  assert.deepEqual(names, ['mid12', 'missing', 'mid12'])
-  assert.deepEqual(sent, [[{ songId: 12, songType: 111 }]])
+  await session.add([{ key: 'mid12', songId: '13' }, { key: 'known', songId: '14', songType: 13 }, { key: 'mid12' }])
+  assert.deepEqual(names, ['missing', 'mid12'])
+  assert.deepEqual(sent, [[{ songId: 13, songType: 0 }, { songId: 14, songType: 13 }, { songId: 12, songType: 111 }]])
 })
+
+
+test('QQ API derives the import list and writeback snapshot from the same authenticated detail response', async() => {
+  const methods = []
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    const { req } = JSON.parse(options.body)
+    methods.push(req.method)
+    return qqDetail([{ id: 12, mid: 'mid12', type: 13 }, { songid: 13, songmid: 'mid13', songtype: 0 }])
+  })
+  const session = await f.open('tx', 'refresh')
+  const result = await session.readForRefresh()
+  assert.deepEqual(methods, ['CgiGetDiss'])
+  assert.deepEqual(result.songs.map(song => song.meta.songId), ['mid12', 'mid13'])
+  assert.deepEqual(result.snapshot.tracks, [{ key: 'mid12', songId: '12', songType: 13 }, { key: 'mid13', songId: '13', songType: 0 }])
+})
+
+
+test('QQ ownership, detail and signed write make only the necessary IPC calls around each request', async() => {
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    const { req } = JSON.parse(options.body)
+    if (req.method === 'CgiGetDiss') return qqWritebackResponse({
+      dirinfo: { dirid: 201, title: 'Likes', tid: 123 }, songlist: [], total_song_num: 0,
+    })
+    assert(url.includes('/musics.fcg?sign='))
+    return qqWritebackResponse({ retCode: 0 })
+  })
+  const session = await f.open('tx')
+  assert.deepEqual(f.qqEvents.splice(0), ['ipc', 'ipc', 'http', 'ipc'], 'pin version, then preflight and verify ownership')
+  await session.read()
+  assert.deepEqual(f.qqEvents.splice(0), ['ipc', 'http', 'ipc'])
+  await session.add([qqTrack])
+  assert.deepEqual(f.qqEvents.splice(0), ['ipc', 'http', 'ipc'])
+})
+
+test('QQ rejects a stale preflight or postflight IPC reply even after A → B → A', async() => {
+  for (const staleCheck of [1, 2]) {
+    let calls = 0
+    const f = fixture(url => url.includes('fcg_user_created_diss') ? qqOwnList() : qqDetail([]))
+    const session = await f.open('tx')
+    f.qqEvents.length = 0
+    f.afterQQContext(async() => {
+      if (++calls !== staleCheck) return
+      f.appSetting['cookie.tx'] = 'uin=8; qqmusic_key=different-session'
+      f.replaceQQSession()
+      f.appSetting['cookie.tx'] = cookies.tx
+      f.replaceQQSession()
+    })
+    await assert.rejects(session.read(), error => error.code === 'login')
+    assert.deepEqual(f.qqEvents, staleCheck === 1 ? ['ipc'] : ['ipc', 'http', 'ipc'])
+    assert.equal(f.authReports.length, 0)
+  }
+})
+
+test('QQ verifies the authoritative epoch before recovering an authenticated denial', async() => {
+  const f = fixture(url => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    f.replaceQQSession(false)
+    return { statusCode: 401 }
+  })
+  const session = await f.open('tx')
+  f.qqEvents.length = 0
+  await assert.rejects(session.read(), error => error.code === 'login')
+  assert.deepEqual(f.qqEvents, ['ipc', 'http', 'ipc'])
+  assert.equal(f.authReports.length, 0)
+})
+
+
+test('QQ ownership can retry after a confirmed cookie rotation with an unchanged music key', async() => {
+  let requests = 0
+  const f = fixture((url, options) => {
+    assert(url.includes('fcg_user_created_diss'))
+    if (++requests === 1) return { statusCode: 401 }
+    assert(options.headers.Cookie.includes('keyExpiresIn=1234'))
+    return qqOwnList()
+  })
+  f.onQQRecovery(async() => {
+    f.appSetting['cookie.tx'] += '; keyExpiresIn=1234'
+    return f.getQQLoginContext()
+  })
+  await f.open('tx')
+  assert.equal(requests, 2)
+  assert.equal(f.authReports.length, 1)
+})
+
+
+for (const changeOnLastPage of [false, true]) {
+  test(`QQ two-page detail uses three IPCs and rejects an unannounced last-page ABA: ${changeOnLastPage}`, async() => {
+    const offsets = []
+    const f = fixture((url, options) => {
+      if (url.includes('fcg_user_created_diss')) return qqOwnList()
+      const { req } = JSON.parse(options.body)
+      assert.equal(req.method, 'CgiGetDiss')
+      const start = req.param.song_begin
+      offsets.push(start)
+      if (start === 1 && changeOnLastPage) {
+        f.appSetting['cookie.tx'] = 'uin=8; qqmusic_key=different-session'
+        f.replaceQQSession(false)
+        f.appSetting['cookie.tx'] = cookies.tx
+        f.replaceQQSession(false)
+      }
+      return qqWritebackResponse({
+        dirinfo: { dirid: 9, tid: 123, title: 'My list' },
+        songlist: [{ id: start + 1, mid: 'mid' + start }],
+        total_song_num: 2,
+        hasmore: start === 0,
+      })
+    })
+    const session = await f.open('tx')
+    f.qqEvents.length = 0
+    if (changeOnLastPage) {
+      await assert.rejects(session.readForRefresh(), error => error.code === 'login')
+      await assert.rejects(session.add([qqTrack]), error => error.code === 'incomplete')
+    } else {
+      const result = await session.readForRefresh()
+      assert.deepEqual(result.snapshot.tracks.map(track => track.key), ['mid0', 'mid1'])
+      assert.deepEqual(result.songs.map(song => song.meta.songId), ['mid0', 'mid1'])
+    }
+    assert.deepEqual(offsets, [0, 1])
+    assert.deepEqual(f.qqEvents, ['ipc', 'http', 'ipc', 'http', 'ipc'])
+    assert.equal(f.authReports.length, 0)
+  })
+}

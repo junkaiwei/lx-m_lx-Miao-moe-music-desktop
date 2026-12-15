@@ -118,7 +118,8 @@ const getWySongs = async(cookie: string, id: string): Promise<LX.Music.MusicInfo
   return deduplicationList(musicSdk.wy.songList.filterListDetail(body).map(toNewMusicInfo))
 }
 
-const getTxPlaylists = async(cookie: string): Promise<RemotePlaylist[]> => {
+// One attempt. Callers must guard the credential and handle read-only renewal.
+export const getQQOwnedPlaylistsOnce = async(cookie: string): Promise<RemotePlaylist[]> => {
   const uin = parseQQWebCookie(cookie).accountId
   if (!uin) throw new Error('tx cookie: missing uin')
   const url = `https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?cv=4747474&ct=24&format=json&inCharset=utf-8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=1&uin=${encodeURIComponent(uin)}&hostuin=${encodeURIComponent(uin)}&sin=0&size=1000&ein=1000`
@@ -138,6 +139,16 @@ const getTxPlaylists = async(cookie: string): Promise<RemotePlaylist[]> => {
     .filter((item: RemotePlaylist) => /^[1-9]\d*$/.test(item.id) && item.name)
 }
 
+export const filterQQPlaylistSongs = (songs: any[]): LX.Music.MusicInfo[] => {
+  const normalized = songs.map(song => ({
+    ...song,
+    mid: song.mid ?? song.songmid,
+    id: song.id ?? song.songid,
+    type: song.type ?? song.songtype,
+  }))
+  return deduplicationList(musicSdk.tx.songList.filterListDetail(normalized).map(toNewMusicInfo))
+}
+
 const getTxSongs = async(cookie: string, id: string, beforeSend: () => Promise<void>): Promise<LX.Music.MusicInfo[]> => {
   const { body } = await fetchResponse(musicSdk.tx.songList.getListDetailUrl(id), {
     qqAuth: true,
@@ -154,7 +165,7 @@ const getTxSongs = async(cookie: string, id: string, beforeSend: () => Promise<v
   const hasTotal = Number.isSafeInteger(total) && total >= 0
   if (hasTotal && total < songs.length) throw new Error('tx: inconsistent playlist count')
   if (hasTotal ? total === songs.length : songs.length < 1000) {
-    return deduplicationList(musicSdk.tx.songList.filterListDetail(songs).map(toNewMusicInfo))
+    return filterQQPlaylistSongs(songs)
   }
   const { accountId, key, platform, identityUncertain } = parseQQWebCookie(cookie)
   if (!accountId || !key || identityUncertain) throw new Error('tx: cannot verify complete playlist')
@@ -174,7 +185,8 @@ const getTxSongs = async(cookie: string, id: string, beforeSend: () => Promise<v
     if (page?.code !== 0 || page?.req?.code !== 0 || !page.req.data) throw new Error('tx: failed to load playlist songs')
     return page.req.data
   })
-  return deduplicationList(musicSdk.tx.songList.filterListDetail(fullSongs).map(toNewMusicInfo))
+  if (fullSongs.length < (hasTotal ? total : songs.length)) throw new Error('tx: inconsistent playlist count')
+  return filterQQPlaylistSongs(fullSongs)
 }
 
 const getKwPlaylists = async(cookie: string): Promise<RemotePlaylist[]> => {
@@ -395,7 +407,7 @@ const getPagedSdkSongs = async(source: 'kw', id: string): Promise<LX.Music.Music
 export const getRemotePlaylists = async(source: CookieSource, cookie: string, captured?: RemotePlaylist[]): Promise<RemotePlaylist[]> => {
   switch (source) {
     case 'wy': return getWyPlaylists(cookie)
-    case 'tx': return withQQReadOnlyRetry(cookie, getTxPlaylists)
+    case 'tx': return withQQReadOnlyRetry(cookie, getQQOwnedPlaylistsOnce)
     case 'kg': return getKgPlaylists(cookie)
     case 'kw': return getKwPlaylists(cookie)
     case 'mg': return getMgPlaylists(cookie, captured)

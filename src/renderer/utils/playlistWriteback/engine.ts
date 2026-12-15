@@ -242,7 +242,7 @@ export const createWritebackEngine = (deps: Dependencies) => {
     })
   }
 
-  const refresh = async<T>(id: string, read: () => Promise<T>, apply: (data: T) => Promise<void>) => {
+  const refresh = async(id: string, read: () => Promise<LX.Music.MusicInfo[]>, apply: (data: LX.Music.MusicInfo[]) => Promise<void>) => {
     await init()
     await serialize(id, async() => {
       const binding = bindings[id]
@@ -257,8 +257,9 @@ export const createWritebackEngine = (deps: Dependencies) => {
         session = await deps.open(before, 'refresh')
         assertEnabled(id, binding, session)
       }
-      const data = await read()
-      const remote = await session?.read()
+      const refreshResult = await session?.readForRefresh?.()
+      const data = refreshResult ? refreshResult.songs : await read()
+      const remote = refreshResult ? refreshResult.snapshot : await session?.read()
       await deps.lockLocal(id, async() => {
         const current = await deps.local(id)
         if (before && (!current || current.source !== before.source || current.remoteId !== before.remoteId || !snapshotEqual(before.snapshot, current.snapshot))) throw new WritebackError('pending')
