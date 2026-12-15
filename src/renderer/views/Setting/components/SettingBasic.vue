@@ -44,14 +44,17 @@ dd(data-setting-search="setting__basic_theme theme")
 dd
   h3#basic_source {{ $t('setting__basic_source') }}
   div
-    .gap-top(v-for="item in apiSources" :key="item.id")
+    .gap-top(v-for="item in apiSources" :key="item.id" :class="$style.sourceRow")
       base-checkbox(
-        :id="`setting_api_source_${item.id}`" name="setting_api_source"
+        :id="`setting_api_source_${item.id}`" name="setting_api_source" :class="$style.sourceOption"
         need :model-value="appSetting['common.apiSource']" :disabled="item.disabled" :value="item.id" :aria-label="item.label" @update:model-value="updateSetting({'common.apiSource': $event})")
         span(:class="$style.sourceLabel")
           | {{ item.name }}
           span(v-if="item.desc" :class="$style.desc") {{ item.desc }}
           span(v-if="item.statusLabel" :class="$style.status") {{ item.statusLabel }}
+      base-btn(v-if="item.removable" :class="$style.sourceDelete" outline :disabled="removingSource" :aria-label="$t('user_api__remove_inline_title')" @click.stop="handleRemoveSource(item)")
+        svg(viewBox="0 0 212.982 212.982" aria-hidden="true")
+          use(xlink:href="#icon-delete")
     .p.gap-top.setting-actions
       base-btn.btn(min @click="isShowUserApiModal = true") {{ $t('setting__basic_source_user_api_btn') }}
       base-btn.btn(min @click="isShowQualityCheckModal = true") {{ $t('setting__basic_source_check_quality') }}
@@ -114,6 +117,7 @@ import { langList, useI18n } from '@root/lang'
 import { saveTheme, showSelectDialog } from '@renderer/utils/ipc'
 import apiSourceInfo from '@renderer/utils/musicSdk/api-source-info'
 import { useTimeout } from '@renderer/core/player/timeoutStop'
+import { getLxSourceFallback, removeLxSource } from '@renderer/core/apiSource'
 import { dialog } from '@renderer/plugins/Dialog'
 import { checkPath, createDir, joinPath, readLxConfigFile, saveStrToFile } from '@common/utils/nodejs'
 import { isUrl } from '@common/utils/common'
@@ -330,6 +334,26 @@ export default {
 
     const isShowUserApiModal = ref(false)
     const isShowQualityCheckModal = ref(false)
+    const removingSource = ref(false)
+    const handleRemoveSource = async(item) => {
+      if (removingSource.value) return
+      removingSource.value = true
+      try {
+        const active = appSetting['common.apiSource'] === item.id
+        const message = [
+          t('user_api__remove_inline_title'),
+          t('user_api__remove_inline_question').replace('{name}', () => item.name),
+          ...(active ? [t(getLxSourceFallback(item.id) ? 'user_api__remove_inline_active' : 'user_api__remove_inline_last')] : []),
+        ].join('\n\n')
+        if (await dialog.confirm({ message, confirmButtonText: t('user_api__remove_inline_button') })) {
+          await removeLxSource(item.id)
+        }
+      } catch (error) {
+        await dialog({ message: formatError(error, '', 'SOURCE_OPERATION_FAILED') })
+      } finally {
+        removingSource.value = false
+      }
+    }
     const getApiStatus = () => {
       let status
       if (userApi.status) status = t('setting__basic_source_status_success')
@@ -355,6 +379,7 @@ export default {
           status: api.status,
           message: api.message,
           disabled: false,
+          removable: true,
         })),
       ]
     })
@@ -403,6 +428,8 @@ export default {
       isShowPlayTimeoutModal,
       timeLabel,
       apiSources,
+      removingSource,
+      handleRemoveSource,
       isShowUserApiModal,
       isShowQualityCheckModal,
       langList,
@@ -594,8 +621,28 @@ export default {
   }
 }
 
+.sourceRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sourceOption {
+  flex: 1;
+  min-width: 0;
+}
+.sourceDelete {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  svg { width: 60%; }
+}
 .sourceLabel {
   flex: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin-left: 5px;
   line-height: 1.5;
   cursor: pointer;
