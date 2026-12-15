@@ -1,6 +1,7 @@
 import { parseQQWebCookie } from '@common/qqWebCookie'
 import { buildQQPlaylistBody, hasQQLoginRejection, QQ_WEB_CGI_URL, qqWebHeaders } from '@common/qqWebProtocol'
 import { getMusicInfos } from '@renderer/utils/musicSdk/tx/musicInfo'
+import { zzcSign } from '../musicSdk/tx/utils/crypto'
 import { QQAuthenticationError, qqCookieTag, recoverQQCredential } from '../qqAccount'
 import { qqPlaylistId, readQQPlaylist } from '../qqPlaylist'
 import { getCookie, getCookieValue } from '../cookieManager'
@@ -138,16 +139,24 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
     const cgi = async(module: string, method: string, param: Record<string, unknown>, readOnly = false) => queuePlatformRequest(source, async() => {
       const credentials = await getQQRequest()
       const send = async({ cookie: currentCookie, key }: typeof credentials) => {
+        const payload = buildQQPlaylistBody(ownerId, key, platform === 'wechat' ? 1 : 2, module, method, param)
+        let url = QQ_WEB_CGI_URL
+        if (module === 'music.musicasset.PlaylistDetailWrite' &&
+          (method === 'AddSonglist' || method === 'DelSonglist') && param.dirId === 201) {
+          // QQ accepts My Likes writes on the signed route without changing the desktop payload.
+          url = `https://u.y.qq.com/cgi-bin/musics.fcg?sign=${await zzcSign(payload)}`
+          await assertQQSession()
+        }
         assertActive()
         if (currentCookie !== getCookie('tx')) throw new WritebackError('login')
-        const { body } = await fetchResponse(QQ_WEB_CGI_URL, {
+        const { body } = await fetchResponse(url, {
           method: 'post',
           timeout: 15000,
           qqAuth: true,
           sensitive: true,
           follow_max: 0,
           headers: qqWebHeaders(currentCookie),
-          body: buildQQPlaylistBody(ownerId, key, platform === 'wechat' ? 1 : 2, module, method, param),
+          body: payload,
         })
         await assertQQSession()
         if (hasQQLoginRejection(body?.code, body?.req?.code)) throw new QQAuthenticationError()
