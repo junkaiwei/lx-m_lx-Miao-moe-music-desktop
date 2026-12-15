@@ -1,5 +1,8 @@
-import { parseQQWebCookie, qqWebRequestCookie } from '@common/qqWebCookie'
+import { parseQQWebCookie } from '@common/qqWebCookie'
+import { buildQQPlaylistBody, hasQQLoginRejection, QQ_WEB_CGI_URL, qqWebHeaders } from '@common/qqWebProtocol'
+import { getMusicInfos } from '@renderer/utils/musicSdk/tx/musicInfo'
 import { QQAuthenticationError, qqCookieTag, recoverQQCredential } from '../qqAccount'
+import { qqPlaylistId, readQQPlaylist } from '../qqPlaylist'
 import { getCookie, getCookieValue } from '../cookieManager'
 import { CookieLoginError, fetchResponse, getKugouAuth, getRemotePlaylists, requestKugou, wyEapiRequest } from '../cookiePlaylistApi'
 import { getQQLoginContext, updateSetting } from '../ipc'
@@ -103,13 +106,13 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
   }
 
   if (source === 'tx') {
-    const { accountId: ownerId, key, platform } = parseQQWebCookie(cookie)
-    if (!ownerId || !key) throw new WritebackError('login')
+    const { accountId: ownerId, key, platform, identityUncertain } = parseQQWebCookie(cookie)
+    if (!ownerId || !key || identityUncertain) throw new WritebackError('login')
     const auth = await getQQLoginContext()
     if (auth.pending || auth.cookieTag !== qqCookieTag(cookie)) throw new WritebackError('login')
     const readKey = (value: string) => {
       const current = parseQQWebCookie(value)
-      if (!current.key || current.accountId !== ownerId || current.platform !== platform) throw new WritebackError('login')
+      if (!current.key || current.identityUncertain || current.accountId !== ownerId || current.platform !== platform) throw new WritebackError('login')
       return current.key
     }
     checkCookie = readKey
@@ -133,25 +136,19 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
     const cgi = async(module: string, method: string, param: Record<string, unknown>, readOnly = false) => queuePlatformRequest(source, async() => {
       const credentials = await getQQRequest()
       const send = async({ cookie: currentCookie, key }: typeof credentials) => {
-        let gtk = 5381
-        for (const ch of key) gtk += (gtk << 5) + ch.charCodeAt(0)
-        gtk &= 0x7fffffff
         assertActive()
         if (currentCookie !== getCookie('tx')) throw new WritebackError('login')
-        const { body } = await fetchResponse('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+        const { body } = await fetchResponse(QQ_WEB_CGI_URL, {
           method: 'post',
           timeout: 15000,
           qqAuth: true,
           sensitive: true,
           follow_max: 0,
-          headers: { Cookie: qqWebRequestCookie(currentCookie), Referer: 'https://y.qq.com/', Origin: 'https://y.qq.com', 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            comm: { ct: 24, cv: 4747474, uin: ownerId, authst: key, g_tk: gtk, g_tk_new_20200303: gtk, format: 'json', platform: 'yqq.json', tmeLoginType: platform === 'wechat' ? 1 : 2 },
-            req: { module, method, param },
-          }),
+          headers: qqWebHeaders(currentCookie),
+          body: buildQQPlaylistBody(ownerId, key, platform === 'wechat' ? 1 : 2, module, method, param),
         })
-        if (body?.code === 1000 || body?.req?.code === 1000) throw new QQAuthenticationError()
         await assertQQSession()
+        if (hasQQLoginRejection(body?.code, body?.req?.code)) throw new QQAuthenticationError()
         if (body?.code !== 0 || body?.req?.code !== 0 || !body.req.data) throw new WritebackError('failed')
         return body.req.data
       }
@@ -175,35 +172,42 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
       }
     })
     let dirId: number | undefined
+    const tid = qqPlaylistId(id)
     const read = async(): Promise<Snapshot> => {
-      const tracks: Track[] = []
-      let name = ''
-      let total: number | undefined
-      for (let page = 0; page < 1000; page++) {
-        const data = await cgi('music.srfDissInfo.DissInfo', 'CgiGetDiss', {
-          disstid: safeNumber(id), dirid: dirId ?? 0, song_begin: tracks.length, song_num: 1000, tag: true, userinfo: true, orderlist: true, onlysonglist: false,
-        }, true)
-        if (!Array.isArray(data.songlist)) throw new WritebackError('incomplete')
-        const info = data.dirinfo
-        if (info) {
-          // Reads within a session are serialized by the writeback engine.
-          // eslint-disable-next-line require-atomic-updates
-          dirId = safeNumber(info.dirid ?? info.dirId)
-          name = String(info.title ?? info.dirName ?? info.name ?? '')
+      const page = await readQQPlaylist(tid, async param => cgi('music.srfDissInfo.DissInfo', 'CgiGetDiss', param, true), { previousDirectory: dirId })
+      const tracks = page.songs.map(song => {
+        const type: unknown = song.type ?? song.songtype
+        return {
+          key: String(song.mid ?? song.songmid ?? ''),
+          songId: numberId(song.id ?? song.songid),
+          songType: type == null ? undefined : safeNumber(type),
         }
-        if (total !== undefined && total !== Number(data.total_song_num)) throw new WritebackError('incomplete')
-        total = Number(data.total_song_num)
-        for (const song of data.songlist) tracks.push({ key: String(song.mid ?? song.songmid ?? ''), songId: numberId(song.id ?? song.songid), songType: safeNumber(song.type ?? song.songtype ?? 0) })
-        if (!data.hasmore || !data.songlist.length) break
-      }
-      if (dirId === undefined || !name) throw new WritebackError('incomplete')
-      return { name, tracks: complete(tracks, total) }
+      })
+      const result = complete(tracks, page.total)
+      // Never use a directory taken from a partial or inconsistent read for a later write.
+      // eslint-disable-next-line require-atomic-updates
+      dirId = page.directory
+      return { name: page.name, tracks: result }
     }
     await read()
     const write = async(method: string, tracks: Track[]) => {
-      const songs = tracks.map(track => ({ songId: safeNumber(track.songId), songType: safeNumber(track.songType ?? 0) }))
+      if (dirId === undefined) throw new WritebackError('incomplete')
+      const mids = [...new Set(tracks.filter(track => track.songId == null || track.songType == null).map(track => track.key))]
+      if (mids.includes('') || mids.includes('undefined')) throw new WritebackError('identity')
+      const details = new Map<string, { songId: unknown, songType: unknown }>()
+      await batches(mids, async batch => {
+        await assertQQSession()
+        for (const song of await getMusicInfos(batch)) details.set(song.songmid as string, song)
+      }, 10)
+      const songs = tracks.map(track => {
+        const detail = details.get(track.key)
+        const songId = qqPlaylistId(track.songId ?? detail?.songId)
+        if (detail && track.songId != null && qqPlaylistId(detail.songId) !== songId) throw new WritebackError('identity')
+        // Keep the verified desktop write type until the shared mapping passes real-account checks.
+        return { songId, songType: safeNumber(track.songType ?? detail?.songType) }
+      })
       await batches(songs, async batch => {
-        const data = await cgi('music.musicasset.PlaylistDetailWrite', method, { dirId, tid: safeNumber(id), bFmtUtf8: true, v_songInfo: batch })
+        const data = await cgi('music.musicasset.PlaylistDetailWrite', method, { dirId, tid, bFmtUtf8: true, v_songInfo: batch })
         if (data.retCode !== 0) throw new WritebackError('failed')
       })
     }
