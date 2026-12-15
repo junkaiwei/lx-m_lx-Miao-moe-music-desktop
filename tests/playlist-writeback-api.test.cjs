@@ -21,7 +21,7 @@ function fixture(respond, cookieOverrides = {}, getMusicInfos = async() => []) {
     '@renderer/utils/cookieManager': manager,
     '../cookieManager': manager,
     '@renderer/utils': { deduplicationList: items => items, toNewMusicInfo: item => item },
-    '@renderer/utils/musicSdk': {},
+    '@renderer/utils/musicSdk': { tx: { songList: { filterListDetail: items => items.map(item => ({ id: item.mid, source: 'tx', meta: { songId: item.mid } })) } } },
     '@renderer/utils/musicSdk/tx/musicInfo': { getMusicInfos },
     '@renderer/utils/musicSdk/wy/utils/crypto': { eapi: (url, params) => ({ url, params }) },
     '@renderer/utils/musicSdk/mg/musicInfo': { filterMusicInfoListV5: items => items },
@@ -693,7 +693,7 @@ test('QQ write timeout reconciles an already-landed change by reading the remote
   assert.equal(saved.lists.list.local.tracks.length, 1)
 })
 
-test('QQ write resolves missing metadata by exact MID before any write, and rejects a conflicting number', async() => {
+test('QQ defaults an existing numeric ID to type 0 and resolves only missing IDs by exact MID', async() => {
   const names = []
   const sent = []
   const f = fixture((url, options) => {
@@ -708,10 +708,25 @@ test('QQ write resolves missing metadata by exact MID before any write, and reje
   })
   const session = await f.open('tx')
   await session.read()
-  await assert.rejects(session.add([{ key: 'mid12', songId: '13' }]), error => error.code === 'identity')
   await assert.rejects(session.add([{ key: 'missing' }]), error => error.code === 'identity')
   assert.deepEqual(sent, [])
-  await session.add([{ key: 'mid12' }])
-  assert.deepEqual(names, ['mid12', 'missing', 'mid12'])
-  assert.deepEqual(sent, [[{ songId: 12, songType: 111 }]])
+  await session.add([{ key: 'mid12', songId: '13' }, { key: 'known', songId: '14', songType: 13 }, { key: 'mid12' }])
+  assert.deepEqual(names, ['missing', 'mid12'])
+  assert.deepEqual(sent, [[{ songId: 13, songType: 0 }, { songId: 14, songType: 13 }, { songId: 12, songType: 111 }]])
+})
+
+
+test('QQ API derives the import list and writeback snapshot from the same authenticated detail response', async() => {
+  const methods = []
+  const f = fixture((url, options) => {
+    if (url.includes('fcg_user_created_diss')) return qqOwnList()
+    const { req } = JSON.parse(options.body)
+    methods.push(req.method)
+    return qqDetail([{ id: 12, mid: 'mid12', type: 13 }, { songid: 13, songmid: 'mid13', songtype: 0 }])
+  })
+  const session = await f.open('tx', 'refresh')
+  const result = await session.readForRefresh()
+  assert.deepEqual(methods, ['CgiGetDiss'])
+  assert.deepEqual(result.songs.map(song => song.meta.songId), ['mid12', 'mid13'])
+  assert.deepEqual(result.snapshot.tracks, [{ key: 'mid12', songId: '12', songType: 13 }, { key: 'mid13', songId: '13', songType: 0 }])
 })

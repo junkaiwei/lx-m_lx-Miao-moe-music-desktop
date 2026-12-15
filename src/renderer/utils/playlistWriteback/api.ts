@@ -5,7 +5,7 @@ import { zzcSign } from '../musicSdk/tx/utils/crypto'
 import { QQAuthenticationError, qqCookieTag, recoverQQCredential } from '../qqAccount'
 import { qqPlaylistId, readQQPlaylist } from '../qqPlaylist'
 import { getCookie, getCookieValue } from '../cookieManager'
-import { CookieLoginError, fetchResponse, getKugouAuth, getRemotePlaylists, requestKugou, wyEapiRequest } from '../cookiePlaylistApi'
+import { CookieLoginError, fetchResponse, filterQQPlaylistSongs, getKugouAuth, getRemotePlaylists, requestKugou, wyEapiRequest } from '../cookiePlaylistApi'
 import { getQQLoginContext, updateSetting } from '../ipc'
 import { queuePlatformRequest } from '../syncQueue'
 import { WritebackError, type LocalPlaylist, type RemoteSession, type Snapshot, type Track, type WritebackSource } from './types'
@@ -145,6 +145,7 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
           (method === 'AddSonglist' || method === 'DelSonglist') && param.dirId === 201) {
           // QQ accepts My Likes writes on the signed route without changing the desktop payload.
           url = `https://u.y.qq.com/cgi-bin/musics.fcg?sign=${await zzcSign(payload)}`
+          // Signing yields; recheck the account before the signed request is sent.
           await assertQQSession()
         }
         assertActive()
@@ -184,13 +185,13 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
     })
     let dirId: number | undefined
     const tid = qqPlaylistId(id)
-    const read = async(): Promise<Snapshot> => {
+    const readDetail = async() => {
       const page = await readQQPlaylist(tid, async param => cgi('music.srfDissInfo.DissInfo', 'CgiGetDiss', param, true), { previousDirectory: dirId })
       const tracks = page.songs.map(song => {
         const type: unknown = song.type ?? song.songtype
         return {
           key: String(song.mid ?? song.songmid ?? ''),
-          songId: numberId(song.id ?? song.songid),
+          songId: (song.id ?? song.songid) == null ? undefined : numberId(song.id ?? song.songid),
           songType: type == null ? undefined : safeNumber(type),
         }
       })
@@ -198,11 +199,19 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
       // Never use a directory taken from a partial or inconsistent read for a later write.
       // eslint-disable-next-line require-atomic-updates
       dirId = page.directory
-      return { name: page.name, tracks: result }
+      return { snapshot: { name: page.name, tracks: result }, songs: page.songs }
+    }
+    const read = async(): Promise<Snapshot> => (await readDetail()).snapshot
+    const readForRefresh = async() => {
+      const { snapshot, songs } = await readDetail()
+      const music = filterQQPlaylistSongs(songs)
+      const mids = new Set(music.map(song => song.source === 'tx' ? song.meta.songId : undefined))
+      if (music.length !== snapshot.tracks.length || snapshot.tracks.some(track => !mids.has(track.key))) throw new WritebackError('incomplete')
+      return { snapshot, songs: music }
     }
     const write = async(method: string, tracks: Track[]) => {
       if (dirId === undefined) throw new WritebackError('incomplete')
-      const mids = [...new Set(tracks.filter(track => track.songId == null || track.songType == null).map(track => track.key))]
+      const mids = [...new Set(tracks.filter(track => track.songId == null).map(track => track.key))]
       if (mids.includes('') || mids.includes('undefined')) throw new WritebackError('identity')
       const details = new Map<string, { songId: unknown, songType: unknown }>()
       await batches(mids, async batch => {
@@ -210,18 +219,16 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
         for (const song of await getMusicInfos(batch)) details.set(song.songmid as string, song)
       }, 10)
       const songs = tracks.map(track => {
-        const detail = details.get(track.key)
+        const detail = track.songId == null ? details.get(track.key) : undefined
         const songId = qqPlaylistId(track.songId ?? detail?.songId)
-        if (detail && track.songId != null && qqPlaylistId(detail.songId) !== songId) throw new WritebackError('identity')
-        // Keep the verified desktop write type until the shared mapping passes real-account checks.
-        return { songId, songType: safeNumber(track.songType ?? detail?.songType) }
+        return { songId, songType: safeNumber(track.songType ?? detail?.songType ?? 0) }
       })
       await batches(songs, async batch => {
         const data = await cgi('music.musicasset.PlaylistDetailWrite', method, { dirId, tid, bFmtUtf8: true, v_songInfo: batch })
         if (data.retCode !== 0) throw new WritebackError('failed')
       })
     }
-    return { ...common, ownerId, capabilities: { rename: false, order: false }, read, add: async tracks => write('AddSonglist', tracks), remove: async tracks => write('DelSonglist', tracks) }
+    return { ...common, ownerId, capabilities: { rename: false, order: false }, read, readForRefresh, add: async tracks => write('AddSonglist', tracks), remove: async tracks => write('DelSonglist', tracks) }
   }
 
   if (source === 'kg') {

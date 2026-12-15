@@ -95,9 +95,9 @@ export const createQQAccountCoordinator = (deps: Dependencies) => {
           const nextIdentity = await verify(candidate)
           if (!stillCurrent(before)) return false
           if (nextIdentity === 'unknown' && candidate !== before.cookie) {
-            // The server may already have invalidated the old key. Recheck this candidate once without renewing again.
+            // The server may already have invalidated the old key. Keep rechecking the candidate after transient errors.
             // eslint-disable-next-line require-atomic-updates -- stillCurrent() guards this exact version and cookie.
-            if (!retryCandidate) provisional = { before: before.cookie, cookie: candidate }
+            provisional = { before: before.cookie, cookie: candidate }
             verification = 'unknown'
           }
           if (nextIdentity === 'valid') {
@@ -106,6 +106,12 @@ export const createQQAccountCoordinator = (deps: Dependencies) => {
               renewed = await deps.persist(before, candidate).catch(() => false)
               if (!stillCurrent(before, renewed ? candidate : before.cookie)) return false
               if (renewed) verification = nextIdentity
+              else {
+                // Keep the verified key for a later save if storage failed without a session change.
+                // eslint-disable-next-line require-atomic-updates -- stillCurrent() guards this exact version and cookie.
+                provisional = { before: before.cookie, cookie: candidate }
+                verification = 'unknown'
+              }
             }
           }
           if (renewed || (candidate === before.cookie && nextIdentity === 'valid')) {

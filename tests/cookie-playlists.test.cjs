@@ -367,3 +367,32 @@ test('overlapping QQ detail pages cannot count the same MID twice to complete an
     assert.deepEqual(f.writes, [])
   }
 })
+
+
+test('QQ import rejects an empty CgiGetDiss after a nonempty legacy page', async() => {
+  const sdk = { tx: { songList: {
+    getListDetailUrl: () => 'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg',
+    filterListDetail: values => values,
+  } } }
+  const f = fixture({ sdk, sources: ['tx'], respond: url => url.includes('fcg_ucc_getcdinfo_byids_cp')
+    ? response({ code: 0, cdlist: [{ songnum: 2, songlist: [{ id: 7, mid: 'only-item' }] }] })
+    : response({ code: 0, req: { code: 0, data: { songlist: [], total_song_num: 0 } } }) })
+  await assert.rejects(f.api.getRemoteSongs('tx', cookies.tx, { id: '21' }), /inconsistent playlist count/)
+  assert.deepEqual(f.writes, [])
+})
+
+
+test('QQ import rejects a self-consistent fallback shorter than the declared legacy count', async() => {
+  const legacy = Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, mid: 'mid' + i }))
+  const sdk = { tx: { songList: {
+    getListDetailUrl: () => 'https://y.qq.com/fcg_ucc_getcdinfo_byids_cp.fcg',
+    filterListDetail: values => values,
+  } } }
+  for (const fallback of [[legacy[0]], legacy]) {
+    const f = fixture({ sdk, sources: ['tx'], respond: url => url.includes('fcg_ucc_getcdinfo_byids_cp')
+      ? response({ code: 0, cdlist: [{ songnum: 1001, songlist: legacy }] })
+      : response({ code: 0, req: { code: 0, data: { songlist: fallback, total_song_num: fallback.length } } }) })
+    await assert.rejects(f.api.getRemoteSongs('tx', cookies.tx, { id: '21' }), /inconsistent playlist count/)
+    assert.deepEqual(f.writes, [])
+  }
+})
