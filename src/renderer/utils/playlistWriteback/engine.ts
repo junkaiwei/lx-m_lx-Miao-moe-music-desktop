@@ -260,10 +260,6 @@ export const createWritebackEngine = (deps: Dependencies) => {
       const refreshResult = await session?.readForRefresh?.()
       const data = refreshResult ? refreshResult.songs : await read()
       const remote = refreshResult ? refreshResult.snapshot : await session?.read()
-      const hadSongs = (before?.snapshot.tracks.length ?? 0) > 0 || (before?.snapshot.ignored ?? 0) > 0 || (binding?.remote.tracks.length ?? 0) > 0
-      if (refreshResult && !data.length && hadSongs) {
-        throw new WritebackError('incomplete')
-      }
       await deps.lockLocal(id, async() => {
         const current = await deps.local(id)
         if (before && (!current || current.source !== before.source || current.remoteId !== before.remoteId || !snapshotEqual(before.snapshot, current.snapshot))) throw new WritebackError('pending')

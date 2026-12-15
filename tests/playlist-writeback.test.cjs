@@ -422,7 +422,7 @@ test('changing the target of an otherwise identical list during a cloud fetch pr
 })
 
 
-test('bound QQ refresh applies and stores a single authenticated read, and rejects an empty replacement', async t => {
+test('bound QQ refresh applies a single authenticated read and accepts a confirmed clear to zero', async t => {
   let details = 0
   let postEnableReads = 0
   const songs = [{ id: 'c' }]
@@ -442,9 +442,14 @@ test('bound QQ refresh applies and stores a single authenticated read, and rejec
   })
   assert.deepEqual(state.saved.lists.list.remote, snapshot(['c']))
   assert.deepEqual(state.local.snapshot, snapshot(['c']))
-  await assert.rejects(engine.refresh('list', fallback, async() => assert.fail('must not overwrite local list')), /incomplete/)
-  assert.deepEqual(state.saved.lists.list.remote, snapshot(['c']))
-  assert.deepEqual(state.local.snapshot, snapshot(['c']))
+  await engine.refresh('list', fallback, async data => {
+    assert.deepEqual(data, [])
+    state.local.snapshot = snapshot([])
+  })
+  assert.deepEqual(state.saved.lists.list.remote, snapshot([]))
+  assert.deepEqual(state.saved.lists.list.local, snapshot([]))
+  assert.deepEqual(state.local.snapshot, snapshot([]))
+  assert.deepEqual(state.calls, [])
   assert.equal(postEnableReads, 0)
   assert.equal(details, 2)
 })
