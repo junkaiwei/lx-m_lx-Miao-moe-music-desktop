@@ -12,7 +12,7 @@ export const readQQPlaylist = async(
   ownership?: { previousDirectory?: number },
 ) => {
   const songs: any[] = []
-  const pageKeys = new Set<string>()
+  const seenMids = new Set<string>()
   let directory: number | undefined
   let name = ''
   let total: number | undefined
@@ -36,10 +36,10 @@ export const readQQPlaylist = async(
     const pageTotal = data.total_song_num == null || data.total_song_num === '' ? NaN : Number(data.total_song_num)
     if (!Number.isSafeInteger(pageTotal) || pageTotal < 0 || (total !== undefined && total !== pageTotal)) throw new WritebackError('incomplete')
     total = pageTotal
-    if (data.songlist.length) {
-      const pageKey = JSON.stringify(data.songlist.map((song: any) => [song.id ?? song.songid, song.mid ?? song.songmid]))
-      if (pageKeys.has(pageKey)) throw new WritebackError('incomplete')
-      pageKeys.add(pageKey)
+    for (const song of data.songlist) {
+      const mid = song?.mid ?? song?.songmid
+      if (typeof mid !== 'string' || !mid.trim() || seenMids.has(mid)) throw new WritebackError('incomplete')
+      seenMids.add(mid)
     }
     songs.push(...data.songlist)
     const more = data.hasmore != null && !!data.hasmore && data.hasmore !== '0'
