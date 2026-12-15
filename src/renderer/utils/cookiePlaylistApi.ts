@@ -118,7 +118,8 @@ const getWySongs = async(cookie: string, id: string): Promise<LX.Music.MusicInfo
   return deduplicationList(musicSdk.wy.songList.filterListDetail(body).map(toNewMusicInfo))
 }
 
-const getTxPlaylists = async(cookie: string): Promise<RemotePlaylist[]> => {
+// One attempt. Callers must guard the credential and handle read-only renewal.
+export const getQQOwnedPlaylistsOnce = async(cookie: string): Promise<RemotePlaylist[]> => {
   const uin = parseQQWebCookie(cookie).accountId
   if (!uin) throw new Error('tx cookie: missing uin')
   const url = `https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?cv=4747474&ct=24&format=json&inCharset=utf-8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=1&uin=${encodeURIComponent(uin)}&hostuin=${encodeURIComponent(uin)}&sin=0&size=1000&ein=1000`
@@ -406,7 +407,7 @@ const getPagedSdkSongs = async(source: 'kw', id: string): Promise<LX.Music.Music
 export const getRemotePlaylists = async(source: CookieSource, cookie: string, captured?: RemotePlaylist[]): Promise<RemotePlaylist[]> => {
   switch (source) {
     case 'wy': return getWyPlaylists(cookie)
-    case 'tx': return withQQReadOnlyRetry(cookie, getTxPlaylists)
+    case 'tx': return withQQReadOnlyRetry(cookie, getQQOwnedPlaylistsOnce)
     case 'kg': return getKgPlaylists(cookie)
     case 'kw': return getKwPlaylists(cookie)
     case 'mg': return getMgPlaylists(cookie, captured)

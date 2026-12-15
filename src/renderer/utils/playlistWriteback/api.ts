@@ -1,11 +1,12 @@
 import { parseQQWebCookie } from '@common/qqWebCookie'
 import { buildQQPlaylistBody, hasQQLoginRejection, QQ_WEB_CGI_URL, qqWebHeaders } from '@common/qqWebProtocol'
+import { qqLoginVersion } from '@renderer/store/loginStatus'
 import { getMusicInfos } from '@renderer/utils/musicSdk/tx/musicInfo'
 import { zzcSign } from '../musicSdk/tx/utils/crypto'
 import { QQAuthenticationError, qqCookieTag, recoverQQCredential } from '../qqAccount'
 import { qqPlaylistId, readQQPlaylist } from '../qqPlaylist'
 import { getCookie, getCookieValue } from '../cookieManager'
-import { CookieLoginError, fetchResponse, filterQQPlaylistSongs, getKugouAuth, getRemotePlaylists, requestKugou, wyEapiRequest } from '../cookiePlaylistApi'
+import { CookieLoginError, fetchResponse, filterQQPlaylistSongs, getKugouAuth, getQQOwnedPlaylistsOnce, getRemotePlaylists, requestKugou, wyEapiRequest } from '../cookiePlaylistApi'
 import { getQQLoginContext, updateSetting } from '../ipc'
 import { queuePlatformRequest } from '../syncQueue'
 import { WritebackError, type LocalPlaylist, type RemoteSession, type Snapshot, type Track, type WritebackSource } from './types'
@@ -111,78 +112,94 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
   if (source === 'tx') {
     const { accountId: ownerId, key, platform, identityUncertain } = parseQQWebCookie(cookie)
     if (!ownerId || !key || identityUncertain) throw new WritebackError('login')
-    const auth = await getQQLoginContext()
-    if (auth.pending || auth.cookieTag !== qqCookieTag(cookie)) throw new WritebackError('login')
     const readKey = (value: string) => {
       const current = parseQQWebCookie(value)
       if (!current.key || current.identityUncertain || current.accountId !== ownerId || current.platform !== platform) throw new WritebackError('login')
       return current.key
     }
-    checkCookie = readKey
-
+    const readQQContext = async(version?: number) => {
+      const context = await getQQLoginContext()
+      guard()
+      // Also reject if the renderer observed a newer epoch while this IPC reply was pending.
+      if (context.pending || qqLoginVersion.value > context.version ||
+        (version !== undefined && context.version !== version)) throw new WritebackError('login')
+      return context
+    }
+    // Pin the epoch before waiting for the request queue. The actual request gets a fresh credential.
+    const auth = await readQQContext()
+    if (getCookie('tx') !== cookie || auth.cookieTag !== qqCookieTag(cookie)) throw new WritebackError('login')
+    checkCookie = value => {
+      if (qqLoginVersion.value > auth.version) throw new WritebackError('login')
+      readKey(value)
+    }
     const assertQQSession = async() => {
-      const current = await getQQLoginContext()
+      await readQQContext(auth.version)
       assertActive()
-      // Auto-renewal keeps this version; replacing the login or logging out changes it.
-      if (current.pending || current.version !== auth.version) throw new WritebackError('login')
-      return current
     }
     const getQQRequest = async() => {
-      const context = await assertQQSession()
+      const context = await readQQContext(auth.version)
       const currentCookie = getCookie('tx')
       if (context.cookieTag !== qqCookieTag(currentCookie)) throw new WritebackError('login')
       return { context, cookie: currentCookie, key: readKey(currentCookie) }
     }
-    // This endpoint is specifically the current user's created lists, excluding subscriptions.
-    const own = await queuePlatformRequest(source, async() => getRemotePlaylists('tx', (await getQQRequest()).cookie))
-    if (!own.some(playlist => playlist.id === id)) throw new WritebackError('owner')
-    const cgi = async(module: string, method: string, param: Record<string, unknown>, readOnly = false) => queuePlatformRequest(source, async() => {
+    const qqRequest = async<T>(send: (cookie: string, key: string) => Promise<T>, mode: 'write' | 'read' | 'ownership') => queuePlatformRequest(source, async() => {
       const credentials = await getQQRequest()
-      const send = async({ cookie: currentCookie, key }: typeof credentials) => {
-        const payload = buildQQPlaylistBody(ownerId, key, platform === 'wechat' ? 1 : 2, module, method, param)
-        let url = QQ_WEB_CGI_URL
-        if (module === 'music.musicasset.PlaylistDetailWrite' &&
-          (method === 'AddSonglist' || method === 'DelSonglist') && param.dirId === 201) {
-          // QQ accepts My Likes writes on the signed route without changing the desktop payload.
-          url = `https://u.y.qq.com/cgi-bin/musics.fcg?sign=${await zzcSign(payload)}`
-          // Signing yields; recheck the account before the signed request is sent.
+      const attempt = async(current: typeof credentials) => {
+        // Check again synchronously after the credential helper resolves, before sending.
+        guard()
+        if (qqLoginVersion.value > current.context.version || current.cookie !== getCookie('tx')) throw new WritebackError('login')
+        try {
+          return await send(current.cookie, current.key)
+        } finally {
           await assertQQSession()
         }
-        assertActive()
-        if (currentCookie !== getCookie('tx')) throw new WritebackError('login')
-        const { body } = await fetchResponse(url, {
-          method: 'post',
-          timeout: 15000,
-          qqAuth: true,
-          sensitive: true,
-          follow_max: 0,
-          headers: qqWebHeaders(currentCookie),
-          body: payload,
-        })
-        await assertQQSession()
-        if (hasQQLoginRejection(body?.code, body?.req?.code)) throw new QQAuthenticationError()
-        if (body?.code !== 0 || body?.req?.code !== 0 || !body.req.data) throw new WritebackError('failed')
-        return body.req.data
       }
-
       try {
-        return await send(credentials)
+        return await attempt(credentials)
       } catch (error) {
         if (!(error instanceof QQAuthenticationError)) throw error
         const recovery = recoverQQCredential(credentials.context)
-        if (readOnly) {
-          // Verification must wait for the replacement key, not replay the confirmed write.
-          await recovery
+        if (mode === 'write') void recovery
+        else {
+          const renewed = await recovery
           const current = await getQQRequest()
-          if (current.key !== credentials.key) {
-            try { return await send(current) } catch (retryError) {
+          const canRetry = mode === 'ownership'
+            ? renewed?.state === 'valid' && renewed.version === auth.version &&
+              renewed.cookieTag !== credentials.context.cookieTag && renewed.cookieTag === current.context.cookieTag
+            : current.key !== credentials.key
+          if (canRetry) {
+            try { return await attempt(current) } catch (retryError) {
               if (!(retryError instanceof QQAuthenticationError)) throw retryError
             }
           }
-        } else void recovery
+        }
         throw new WritebackError('login')
       }
     })
+    // This endpoint is specifically the current user's created lists, excluding subscriptions.
+    const own = await qqRequest(getQQOwnedPlaylistsOnce, 'ownership')
+    if (!own.some(playlist => playlist.id === id)) throw new WritebackError('owner')
+    const cgi = async(module: string, method: string, param: Record<string, unknown>, readOnly = false) => qqRequest(async(currentCookie, key) => {
+      const payload = buildQQPlaylistBody(ownerId, key, platform === 'wechat' ? 1 : 2, module, method, param)
+      let url = QQ_WEB_CGI_URL
+      if (module === 'music.musicasset.PlaylistDetailWrite' &&
+        (method === 'AddSonglist' || method === 'DelSonglist') && param.dirId === 201) {
+        // Local synchronous signing does not create another account-check boundary.
+        url = `https://u.y.qq.com/cgi-bin/musics.fcg?sign=${zzcSign(payload)}`
+      }
+      const { body } = await fetchResponse(url, {
+        method: 'post',
+        timeout: 15000,
+        qqAuth: true,
+        sensitive: true,
+        follow_max: 0,
+        headers: qqWebHeaders(currentCookie),
+        body: payload,
+      })
+      if (hasQQLoginRejection(body?.code, body?.req?.code)) throw new QQAuthenticationError()
+      if (body?.code !== 0 || body?.req?.code !== 0 || !body.req.data) throw new WritebackError('failed')
+      return body.req.data
+    }, readOnly ? 'read' : 'write')
     let dirId: number | undefined
     const tid = qqPlaylistId(id)
     const readDetail = async() => {
