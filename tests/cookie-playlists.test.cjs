@@ -342,3 +342,28 @@ test('a truncated QQ playlist followed by inconsistent pages rejects the import 
   await assert.rejects(f.api.getRemoteSongs('tx', cookies.tx, { id: '21' }), /incomplete/)
   assert.equal(f.writes.length, 0)
 })
+
+test('overlapping QQ detail pages cannot count the same MID twice to complete an import', async() => {
+  const first = [{ id: 1, mid: 'A' }, { id: 2, mid: 'B' }]
+  const sdk = { tx: { songList: {
+    getListDetailUrl: () => 'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg',
+    filterListDetail: values => values,
+  } } }
+  for (const repeatedId of [2, 5]) {
+    const f = fixture({ sdk, sources: ['tx'], respond: (url, options) => {
+      if (url.includes('fcg_ucc_getcdinfo_byids_cp')) {
+        return response({ code: 0, cdlist: [{ songnum: 4, songlist: first.slice(0, 1) }] })
+      }
+      const { req } = JSON.parse(options.body)
+      const isFirst = req.param.song_begin === 0
+      return response({ code: 0, req: { code: 0, data: {
+        dirinfo: { tid: 21 },
+        total_song_num: 4,
+        songlist: isFirst ? first : [{ id: repeatedId, mid: 'B' }, { id: 3, mid: 'C' }],
+        hasmore: isFirst,
+      } } })
+    } })
+    await assert.rejects(f.api.getRemoteSongs('tx', cookies.tx, { id: '21' }), /incomplete/)
+    assert.deepEqual(f.writes, [])
+  }
+})
