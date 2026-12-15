@@ -381,6 +381,37 @@ const qqDetail = songs => qqWritebackResponse({
 })
 const musicKey = 'test-renewed'
 
+test('only QQ My Likes writes sign the existing plaintext body and use musics.fcg', async() => {
+  const { zzcSign } = createLoader()('src/renderer/utils/musicSdk/tx/utils/crypto.js')
+  const originalUrl = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
+  for (const dirId of [201, 9]) {
+    const f = fixture((url, options) => {
+      if (url.includes('fcg_user_created_diss')) return qqOwnList()
+      if (JSON.parse(options.body).req.method === 'CgiGetDiss') {
+        return qqWritebackResponse({
+          dirinfo: { dirid: dirId, title: 'My list' },
+          songlist: [{ id: 12, mid: 'mid12', type: 0 }],
+          total_song_num: 1,
+        })
+      }
+      return qqWritebackResponse({ retCode: 0 })
+    })
+    const session = await f.open('tx')
+    const { tracks } = await session.read()
+    await session.add(tracks)
+    await session.remove(tracks)
+    const [read, ...writes] = f.requests.filter(({ options }) => options.body)
+    assert.equal(read.url, originalUrl)
+    assert.deepEqual(writes.map(({ options }) => JSON.parse(options.body).req.method), ['AddSonglist', 'DelSonglist'])
+    for (const { url, options } of writes) {
+      const { req } = JSON.parse(options.body)
+      assert.deepEqual(req.param, { dirId, tid: 123, bFmtUtf8: true, v_songInfo: [{ songId: 12, songType: 0 }] })
+      assert.equal(url, dirId === 201 ? 'https://u.y.qq.com/cgi-bin/musics.fcg?sign=' + await zzcSign(options.body) : originalUrl)
+      assert.equal(options.sensitive, true)
+    }
+  }
+})
+
 for (const action of ['add', 'remove']) {
   test(`QQ ${action} completes after same-account renewal during the write, without replay`, async t => {
     const original = { id: 12, mid: 'mid12', type: 1 }
