@@ -112,7 +112,9 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
   if (source === 'tx') {
     const { accountId: ownerId, key, platform, identityUncertain } = parseQQWebCookie(cookie)
     if (!ownerId || !key || identityUncertain) throw new WritebackError('login')
+    let credentialKey = { cookie, key }
     const readKey = (value: string) => {
+      if (value === credentialKey.cookie) return credentialKey.key
       const current = parseQQWebCookie(value)
       if (!current.key || current.identityUncertain || current.accountId !== ownerId || current.platform !== platform) throw new WritebackError('login')
       return current.key
@@ -140,7 +142,9 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
       const context = await readQQContext(auth.version)
       const currentCookie = getCookie('tx')
       if (context.cookieTag !== qqCookieTag(currentCookie)) throw new WritebackError('login')
-      return { context, cookie: currentCookie, key: readKey(currentCookie) }
+      const currentKey = readKey(currentCookie)
+      credentialKey = { cookie: currentCookie, key: currentKey }
+      return { context, cookie: currentCookie, key: currentKey }
     }
     const qqRequest = async<T>(send: (cookie: string, key: string) => Promise<T>, mode: 'write' | 'read' | 'ownership') => queuePlatformRequest(source, async() => {
       const credentials = await getQQRequest()
@@ -148,10 +152,16 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
         // Check again synchronously after the credential helper resolves, before sending.
         guard()
         if (qqLoginVersion.value > current.context.version || current.cookie !== getCookie('tx')) throw new WritebackError('login')
+        let authRejected = false
         try {
           return await send(current.cookie, current.key)
+        } catch (error) {
+          authRejected = error instanceof QQAuthenticationError
+          throw error
         } finally {
-          await assertQQSession()
+          // Detail pages are accepted only after the authoritative check of the complete playlist.
+          if (mode === 'read' && !authRejected) assertActive()
+          else await assertQQSession()
         }
       }
       try {
@@ -204,6 +214,7 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
     const tid = qqPlaylistId(id)
     const readDetail = async() => {
       const page = await readQQPlaylist(tid, async param => cgi('music.srfDissInfo.DissInfo', 'CgiGetDiss', param, true), { previousDirectory: dirId })
+      await assertQQSession()
       const tracks = page.songs.map(song => {
         const type: unknown = song.type ?? song.songtype
         return {
@@ -212,11 +223,10 @@ export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'):
           songType: type == null ? undefined : safeNumber(type),
         }
       })
-      const result = complete(tracks, page.total)
       // Never use a directory taken from a partial or inconsistent read for a later write.
       // eslint-disable-next-line require-atomic-updates
       dirId = page.directory
-      return { snapshot: { name: page.name, tracks: result }, songs: page.songs }
+      return { snapshot: { name: page.name, tracks }, songs: page.songs }
     }
     const read = async(): Promise<Snapshot> => (await readDetail()).snapshot
     const readForRefresh = async() => {

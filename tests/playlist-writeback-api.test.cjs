@@ -69,7 +69,10 @@ function fixture(respond, cookieOverrides = {}, getMusicInfos = async() => []) {
     onQQRecovery: handler => { recover = handler },
     afterQQContext: handler => { afterQQContext = handler },
     getQQLoginContext: qqIPC.getQQLoginContext,
-    replaceQQSession: () => { qqLoginVersion.value = ++qqVersion },
+    replaceQQSession: (notifyRenderer = true) => {
+      qqVersion++
+      if (notifyRenderer) qqLoginVersion.value = qqVersion
+    },
     disableQQContext: () => { contextAvailable = false },
     open: (source, mode) => openRemotePlaylist({ source, remoteId: '123', snapshot: { name: 'My list', tracks: [] } }, mode),
   }
@@ -778,10 +781,10 @@ test('QQ rejects a stale preflight or postflight IPC reply even after A â†’ B â†
   }
 })
 
-test('QQ verifies the epoch even when an authenticated HTTP request is rejected', async() => {
+test('QQ verifies the authoritative epoch before recovering an authenticated denial', async() => {
   const f = fixture(url => {
     if (url.includes('fcg_user_created_diss')) return qqOwnList()
-    f.replaceQQSession()
+    f.replaceQQSession(false)
     return { statusCode: 401 }
   })
   const session = await f.open('tx')
@@ -808,3 +811,42 @@ test('QQ ownership can retry after a confirmed cookie rotation with an unchanged
   assert.equal(requests, 2)
   assert.equal(f.authReports.length, 1)
 })
+
+
+for (const changeOnLastPage of [false, true]) {
+  test(`QQ two-page detail uses three IPCs and rejects an unannounced last-page ABA: ${changeOnLastPage}`, async() => {
+    const offsets = []
+    const f = fixture((url, options) => {
+      if (url.includes('fcg_user_created_diss')) return qqOwnList()
+      const { req } = JSON.parse(options.body)
+      assert.equal(req.method, 'CgiGetDiss')
+      const start = req.param.song_begin
+      offsets.push(start)
+      if (start === 1 && changeOnLastPage) {
+        f.appSetting['cookie.tx'] = 'uin=8; qqmusic_key=different-session'
+        f.replaceQQSession(false)
+        f.appSetting['cookie.tx'] = cookies.tx
+        f.replaceQQSession(false)
+      }
+      return qqWritebackResponse({
+        dirinfo: { dirid: 9, tid: 123, title: 'My list' },
+        songlist: [{ id: start + 1, mid: 'mid' + start }],
+        total_song_num: 2,
+        hasmore: start === 0,
+      })
+    })
+    const session = await f.open('tx')
+    f.qqEvents.length = 0
+    if (changeOnLastPage) {
+      await assert.rejects(session.readForRefresh(), error => error.code === 'login')
+      await assert.rejects(session.add([qqTrack]), error => error.code === 'incomplete')
+    } else {
+      const result = await session.readForRefresh()
+      assert.deepEqual(result.snapshot.tracks.map(track => track.key), ['mid0', 'mid1'])
+      assert.deepEqual(result.songs.map(song => song.meta.songId), ['mid0', 'mid1'])
+    }
+    assert.deepEqual(offsets, [0, 1])
+    assert.deepEqual(f.qqEvents, ['ipc', 'http', 'ipc', 'http', 'ipc'])
+    assert.equal(f.authReports.length, 0)
+  })
+}
