@@ -62,7 +62,7 @@ function fixture(respond, cookieOverrides = {}, getMusicInfos = async() => []) {
     getQQLoginContext: qqIPC.getQQLoginContext,
     replaceQQSession: () => { qqVersion++ },
     disableQQContext: () => { contextAvailable = false },
-    open: source => openRemotePlaylist({ source, remoteId: '123', snapshot: { name: 'My list', tracks: [] } }),
+    open: (source, mode) => openRemotePlaylist({ source, remoteId: '123', snapshot: { name: 'My list', tracks: [] } }, mode),
   }
 }
 
@@ -89,6 +89,7 @@ test('NetEase client cookies can enable writeback when the web and Linux APIs re
 test('NetEase writes use playlist IDs, encrypted payloads and full track identifiers', async() => {
   const { open, requests } = fixture((url, options) => isWyRead(url) ? wyRead(options) : response({ code: 200 }))
   const session = await open('wy')
+  await session.read()
   await session.add([{ key: '13' }])
   await session.remove([{ key: '11' }])
   await session.rename('Renamed')
@@ -108,6 +109,57 @@ test('NetEase writes use playlist IDs, encrypted payloads and full track identif
   assert.deepEqual(session.capabilities, { rename: true, order: true })
 })
 
+for (const source of ['wy', 'mg']) {
+  test(`${source} immediate writeback reads one owned snapshot before writing and verifies once afterwards`, async t => {
+    const calls = []
+    let remote = ['11']
+    const f = fixture((url, options) => {
+      if (source === 'wy') {
+        if (url.endsWith('/account/get')) return wyRead(options)
+        if (url.endsWith('/playlist/detail')) {
+          calls.push('detail')
+          return wyRead(options, { trackCount: remote.length, trackIds: remote.map(id => ({ id })) })
+        }
+        assert.equal(options.form.params.op, 'add')
+      } else {
+        if (url.includes('/home-page/')) {
+          calls.push('directory')
+          return response({ code: '000000', data: { myCreatedMusicLists: { createdMusicLists: [{ musicListId: '123', title: 'My list' }] } } })
+        }
+        if (url.includes('/playlist/song/')) {
+          calls.push('detail')
+          return response({ code: '000000', data: { totalCount: remote.length, songList: remote.map(id => ({ songId: id, contentId: id })) } })
+        }
+        assert(url.includes('/add-music-list-song/'))
+      }
+      calls.push('add')
+      remote.push('12')
+      return response({ code: source === 'wy' ? 200 : '000000' })
+    })
+    let local = { source, remoteId: '123', snapshot: { name: 'My list', tracks: [{ key: '11', contentId: '11' }] } }
+    let saved = null
+    let status
+    const { createWritebackEngine } = createLoader()('src/renderer/utils/playlistWriteback/engine.ts')
+    const engine = createWritebackEngine({
+      load: async() => saved,
+      save: async state => { saved = state },
+      local: async() => local,
+      status: (_id, value) => { status = value },
+      open: list => f.open(list.source),
+    })
+    t.after(() => engine.dispose())
+    await engine.setEnabled('list', true)
+    assert.deepEqual(saved.lists.list.capabilities, { rename: true, order: source === 'wy' })
+    assert.deepEqual(calls, source === 'wy' ? ['detail'] : ['directory', 'detail'])
+    calls.length = 0
+    local = { ...local, snapshot: { ...local.snapshot, tracks: [...local.snapshot.tracks, { key: '12', contentId: '12' }] } }
+    await engine.run('list')
+    assert.equal(status.state, 'success')
+    assert.deepEqual(calls, source === 'wy' ? ['detail', 'add', 'detail'] : ['directory', 'detail', 'add', 'directory', 'detail'])
+    assert.deepEqual(saved.lists.list.remote.tracks.map(track => track.key), ['11', '12'])
+  })
+}
+
 test('ownership, special playlists and incomplete snapshots fail before writes', async() => {
   for (const [overrides, code] of [
     [{ creator: { userId: 8 } }, 'owner'],
@@ -115,7 +167,9 @@ test('ownership, special playlists and incomplete snapshots fail before writes',
     [{ trackCount: 3 }, 'incomplete'],
   ]) {
     const { open, requests } = fixture((_url, options) => wyRead(options, overrides))
-    await assert.rejects(open('wy'), error => error.code === code)
+    const session = await open('wy')
+    await assert.rejects(session.read(), error => error.code === code)
+    await assert.rejects(session.rename('Not written'), error => error.code === 'incomplete')
     assert(requests.every(({ url }) => isWyRead(url)))
   }
 })
@@ -129,6 +183,7 @@ test('all identifiers are validated before the first batch; expired sessions sto
     return response({ code: 200 })
   })
   const session = await open('wy')
+  await session.read()
   const tracks = Array.from({ length: 105 }, (_, index) => ({ key: String(index + 1) }))
   await assert.rejects(session.add([...tracks, { key: 'invalid' }]), error => error.code === 'identity')
   assert.equal(writes, 0)
@@ -145,6 +200,7 @@ test('NetEase server-side login expiry stops writes and does not become an empty
   }
   const { open, requests } = fixture((url, options) => isWyRead(url) ? wyRead(options) : response({ code: 301 }))
   const session = await open('wy')
+  await session.read()
   await assert.rejects(session.add(Array.from({ length: 105 }, (_, index) => ({ key: String(index + 1) }))), error => error.code === 'login')
   assert.equal(requests.filter(({ url }) => !isWyRead(url)).length, 1)
 })
@@ -252,12 +308,63 @@ test('Migu preserves long content IDs, resolves older imports and persists token
 test('Migu refuses rounded numeric content IDs and unknown copyright matches before posting', async() => {
   const { open, requests } = fixture(url => {
     if (url.includes('/home-page/')) return response({ code: '000000', data: { myCreatedMusicLists: { createdMusicLists: [{ musicListId: '123', title: 'My list' }] } } })
+    if (url.includes('/playlist/song/')) return response({ code: '000000', data: { totalCount: 0, songList: [] } })
     return response({ code: '000000', resource: [{ songId: 'other-song', copyrightId: 'copy', contentId: '600919000001716438' }] })
   })
   const session = await open('mg')
+  await session.read()
   await assert.rejects(session.add([{ key: '11', contentId: Number('600919000001716438') }]), error => error.code === 'identity')
   await assert.rejects(session.add([{ key: '11', copyrightId: 'copy' }]), error => error.code === 'identity')
   assert(requests.every(({ options }) => options.method !== 'post'))
+})
+
+test('Migu import refresh still rotates the token before the separate import reader runs', async t => {
+  const calls = []
+  let rotate = false
+  const f = fixture((url, options) => {
+    if (url.includes('/home-page/')) {
+      calls.push('directory')
+      const reply = response({ code: '000000', data: { myCreatedMusicLists: { createdMusicLists: [{ musicListId: '123', title: 'My list' }] } } })
+      if (rotate) return { ...reply, headers: { 'set-cookie': ['pacmtoken=new-for-import; Path=/'] } }
+      return reply
+    }
+    assert(url.includes('/playlist/song/'))
+    if (rotate) assert.equal(options.headers.Cookie, 'pacmtoken=new-for-import')
+    calls.push('detail')
+    return response({ code: '000000', data: { totalCount: 0, songList: [] } })
+  })
+  const local = { source: 'mg', remoteId: '123', snapshot: { name: 'My list', tracks: [] } }
+  const { createWritebackEngine } = createLoader()('src/renderer/utils/playlistWriteback/engine.ts')
+  const engine = createWritebackEngine({
+    load: async() => null,
+    save: async() => {},
+    local: async() => local,
+    status: () => {},
+    lockLocal: async(_id, task) => task(),
+    open: (list, mode) => f.open(list.source, mode),
+  })
+  t.after(() => engine.dispose())
+  await engine.setEnabled('list', true)
+  calls.length = 0
+  rotate = true
+  await engine.refresh('list', async() => {
+    assert(f.appSetting['cookie.mg'].includes('pacmtoken=new-for-import'))
+    calls.push('import')
+  }, async() => { calls.push('apply') })
+  assert.deepEqual(calls, ['directory', 'import', 'directory', 'detail', 'apply'])
+})
+
+test('Migu cannot rename or change songs before validating playlist ownership', async() => {
+  const { open, requests } = fixture(url => {
+    assert(url.includes('/home-page/'))
+    return response({ code: '000000', data: { myCreatedMusicLists: { createdMusicLists: [] } } })
+  })
+  const session = await open('mg')
+  await assert.rejects(session.add([{ key: '11', contentId: '11' }]), error => error.code === 'incomplete')
+  assert.equal(requests.length, 0)
+  await assert.rejects(session.read(), error => error.code === 'owner')
+  await assert.rejects(session.rename('Not written'), error => error.code === 'incomplete')
+  assert.equal(requests.length, 1)
 })
 
 test('missing credentials cannot start requests', async() => {

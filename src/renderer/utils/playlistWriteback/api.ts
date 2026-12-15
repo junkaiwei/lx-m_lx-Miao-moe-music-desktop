@@ -29,7 +29,7 @@ const complete = (tracks: Track[], total: unknown) => {
   return tracks
 }
 
-export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSession> => {
+export const openRemotePlaylist = async(local: LocalPlaylist, mode?: 'refresh'): Promise<RemoteSession> => {
   const source: WritebackSource = local.source
   const id = numberId(local.remoteId)
   let cookie = getCookie(source)
@@ -73,20 +73,22 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
     const account = await wy('/api/nuser/account/get', {})
     const ownerId = String(account?.account?.id ?? account?.profile?.userId ?? '')
     if (!ownerId) throw new WritebackError('login')
-    let capabilities = { rename: false, order: false }
+    let hasSnapshot = false
     const read = async(): Promise<Snapshot> => {
+      hasSnapshot = false
       const body = await wy('/api/v3/playlist/detail', { id, n: 0, s: 0 })
       const playlist = body?.playlist
       if (String(playlist?.creator?.userId) !== ownerId) throw new WritebackError('owner')
       // The special "liked songs" list uses a separate API. Only ordinary owned lists qualify.
       if (playlist.specialType !== 0) throw new WritebackError('unsupported')
-      capabilities = { rename: true, order: true }
       if (!Array.isArray(playlist.trackIds)) throw new WritebackError('incomplete')
       const tracks = playlist.trackIds.map((item: any) => ({ key: numberId(item.id), songId: numberId(item.id) }))
-      return { name: String(playlist.name), tracks: complete(tracks, playlist.trackCount) }
+      const next = complete(tracks, playlist.trackCount)
+      hasSnapshot = true
+      return { name: String(playlist.name), tracks: next }
     }
-    await read()
     const write = async(path: string, data: Record<string, unknown>) => {
+      if (!hasSnapshot) throw new WritebackError('incomplete')
       await wy(`/api${path}`, data)
     }
     const manipulate = async(op: string, tracks: Track[]) => {
@@ -96,7 +98,7 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
     return {
       ...common,
       ownerId,
-      capabilities,
+      capabilities: { rename: true, order: true },
       read,
       add: async tracks => manipulate('add', tracks),
       remove: async tracks => manipulate('del', tracks),
@@ -264,7 +266,9 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
   let pacmtoken = getCookieValue(cookie, 'pacmtoken') ?? getCookieValue(cookie, 'mg_auth_pacmtoken')
   const ownerId = getCookieValue(cookie, 'mg_auth_uid') ?? getCookieValue(cookie, 'USER_ID')
   if (!pacmtoken || !ownerId) throw new WritebackError('login')
+  let hasSnapshot = false
   const mg = async(path: string, data?: Record<string, unknown>) => {
+    if (data && !hasSnapshot) throw new WritebackError('incomplete')
     const response = await request(`https://app.c.nf.migu.cn${path}`, {
       method: data ? 'post' : 'get',
       headers: { Cookie: `pacmtoken=${pacmtoken}`, Referer: 'https://music.migu.cn/', 'Content-Type': 'application/json' },
@@ -281,13 +285,18 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
     if (String(response.body?.code) !== '000000') throw new WritebackError('failed')
     return response.body
   }
-  const home = await mg('/pc/user/home-page/v2.0')
-  const playlists = home?.data?.myCreatedMusicLists?.createdMusicLists
-  if (!Array.isArray(playlists) || !playlists.some((playlist: any) => String(playlist.musicListId ?? playlist.id) === id)) throw new WritebackError('owner')
-  const read = async(): Promise<Snapshot> => {
+  const getOwnedPlaylist = async() => {
     const home = await mg('/pc/user/home-page/v2.0')
-    const playlist = home?.data?.myCreatedMusicLists?.createdMusicLists?.find((item: any) => String(item.musicListId ?? item.id) === id)
+    const playlists = home?.data?.myCreatedMusicLists?.createdMusicLists
+    const playlist = Array.isArray(playlists) && playlists.find((item: any) => String(item.musicListId ?? item.id) === id)
     if (!playlist) throw new WritebackError('owner')
+    return playlist
+  }
+  // Import uses its own reader, which needs any token rotated by the home request first.
+  if (mode === 'refresh') await getOwnedPlaylist()
+  const read = async(): Promise<Snapshot> => {
+    hasSnapshot = false
+    const playlist = await getOwnedPlaylist()
     const tracks: Track[] = []
     let total: number | undefined
     for (let page = 1; page <= 1000; page++) {
@@ -299,7 +308,9 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
       for (const song of data.songList) tracks.push({ key: numberId(song.songId), songId: numberId(song.songId), contentId: numberId(song.contentId), copyrightId: song.copyrightId })
       if (!data.songList.length || tracks.length >= total) break
     }
-    return { name: String(playlist.title ?? playlist.name), tracks: complete(tracks, total) }
+    const next = complete(tracks, total)
+    hasSnapshot = true
+    return { name: String(playlist.title ?? playlist.name), tracks: next }
   }
   return {
     ...common,
