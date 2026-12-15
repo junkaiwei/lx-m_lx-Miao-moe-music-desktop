@@ -6,7 +6,7 @@ interface Dependencies {
   load: () => Promise<SavedState | null>
   save: (state: SavedState) => Promise<void>
   local: (id: string) => Promise<LocalPlaylist | null>
-  open: (playlist: LocalPlaylist) => Promise<RemoteSession>
+  open: (playlist: LocalPlaylist, mode?: 'refresh') => Promise<RemoteSession>
   status: (id: string, status: Status) => void
   lockLocal: <T>(id: string, task: () => Promise<T>) => Promise<T>
 }
@@ -254,7 +254,7 @@ export const createWritebackEngine = (deps: Dependencies) => {
           schedule(id)
           throw new WritebackError('pending')
         }
-        session = await deps.open(before)
+        session = await deps.open(before, 'refresh')
         assertEnabled(id, binding, session)
       }
       const data = await read()
