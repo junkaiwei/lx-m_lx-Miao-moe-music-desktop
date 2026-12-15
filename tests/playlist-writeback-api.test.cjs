@@ -167,6 +167,7 @@ test('QQ resolves the playlist directory and uses numeric song IDs rather than m
       : { retCode: 0 } } })
   })
   const session = await open('tx')
+  await session.read()
   await session.add([{ key: 'mid12', songId: '12', songType: 1 }])
   await session.remove((await session.read()).tracks)
   const writes = requests.filter(({ options }) => options.body && JSON.parse(options.body).req.module === 'music.musicasset.PlaylistDetailWrite')
@@ -185,6 +186,7 @@ test('QQ write denial reports authentication without replay; a replaced session 
     return response({ code: 0, req: { code: 1000 } })
   })
   const session = await f.open('tx')
+  await session.read()
   const track = { key: 'mid12', songId: '12', songType: 1 }
   await assert.rejects(() => session.add([track]), error => error.code === 'login')
   assert.equal(f.authReports.length, 1)
@@ -301,7 +303,9 @@ for (const action of ['add', 'remove']) {
     t.after(() => engine.dispose())
     await engine.setEnabled('list', true)
     local = { ...local, snapshot: { ...local.snapshot, tracks: action === 'add' ? [qqTrack] : [] } }
+    calls.length = 0
     await engine.run('list')
+    assert.deepEqual(calls.map(call => call.method), ['CgiGetDiss', action === 'add' ? 'AddSonglist' : 'DelSonglist', 'CgiGetDiss'])
     const writes = calls.filter(call => call.method !== 'CgiGetDiss')
     assert.equal(writes.length, 1)
     assert.equal(writes[0].key, 'test-session')
@@ -396,7 +400,7 @@ test('QQ retries only a read denied after a concurrent renewal already installed
   const session = await f.open('tx')
   rotateDuringRead = true
   assert.deepEqual((await session.read()).tracks, [])
-  assert.deepEqual(calls, ['test-session', 'test-session', musicKey])
+  assert.deepEqual(calls, ['test-session', musicKey])
 })
 
 test('QQ read recovery does not cross a manual replacement or retry a second rejection', async() => {
@@ -418,7 +422,7 @@ test('QQ read recovery does not cross a manual replacement or retry a second rej
     const session = await f.open('tx')
     reject = true
     await assert.rejects(session.read(), error => error.code === 'login')
-    assert.deepEqual(keys, manual ? ['test-session', 'test-session'] : ['test-session', 'test-session', musicKey])
+    assert.deepEqual(keys, manual ? ['test-session'] : ['test-session', musicKey])
     assert.equal(f.authReports.length, 1)
   }
 })
@@ -437,6 +441,7 @@ test('QQ rejects a late write reply after the login version changed even when th
     return qqWritebackResponse({ retCode: 0 })
   })
   const session = await f.open('tx')
+  await session.read()
   await assert.rejects(session.add([qqTrack]), error => error.code === 'login')
   assert.equal(writes, 1)
   await assert.rejects(session.read(), error => error.code === 'login')
@@ -445,7 +450,7 @@ test('QQ rejects a late write reply after the login version changed even when th
 
 test('QQ writeback retains original desktop wire profile and rejects contradictory accounts before any request', async() => {
   const f = fixture(url => url.includes('fcg_user_created_diss') ? qqOwnList() : qqDetail([]))
-  await f.open('tx')
+  await (await f.open('tx')).read()
   const request = f.requests.find(({ options }) => options.body)
   assert.equal(request.url, 'https://u.y.qq.com/cgi-bin/musicu.fcg')
   let gtk = 5381
@@ -487,13 +492,13 @@ test('QQ writeback reads a 1001-song snapshot and splits a 101-song write into t
   const session = await f.open('tx')
   const snapshot = await session.read()
   assert.equal(snapshot.tracks.length, 1001)
-  assert.deepEqual(pages, [[0, 1000, 0], [1000, 1000, 9], [0, 1000, 9], [1000, 1000, 9]])
+  assert.deepEqual(pages, [[0, 1000, 0], [1000, 1000, 9]])
   await session.add(Array.from({ length: 101 }, (_, i) => ({ key: 'new' + i, songId: String(5000 + i), songType: 1 })))
   assert.deepEqual(batches.map(batch => [batch.dirId, batch.tid, batch.v_songInfo.length]), [[9, 123, 100], [9, 123, 1]])
   assert.equal(batches[1].v_songInfo[0].songType, 1)
 })
 
-test('QQ rejects a changed directory or an impossible final page before allowing a writeback session', async() => {
+test('QQ rejects a changed directory or an impossible final page before allowing any write', async() => {
   for (const wrongDirectory of [true, false]) {
     const f = fixture((url, options) => {
       if (url.includes('fcg_user_created_diss')) return qqOwnList()
@@ -507,7 +512,9 @@ test('QQ rejects a changed directory or an impossible final page before allowing
         hasmore: true,
       })
     })
-    await assert.rejects(f.open('tx'), error => error.code === (wrongDirectory ? 'owner' : 'incomplete'))
+    const session = await f.open('tx')
+    await assert.rejects(session.read(), error => error.code === (wrongDirectory ? 'owner' : 'incomplete'))
+    await assert.rejects(session.add([qqTrack]), error => error.code === 'incomplete')
   }
 })
 
@@ -562,6 +569,7 @@ test('QQ write resolves missing metadata by exact MID before any write, and reje
     return mids.includes('mid12') ? [{ songmid: 'mid12', songId: 12, songType: 111 }] : []
   })
   const session = await f.open('tx')
+  await session.read()
   await assert.rejects(session.add([{ key: 'mid12', songId: '13' }]), error => error.code === 'identity')
   await assert.rejects(session.add([{ key: 'missing' }]), error => error.code === 'identity')
   assert.deepEqual(sent, [])

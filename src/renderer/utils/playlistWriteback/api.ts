@@ -189,7 +189,6 @@ export const openRemotePlaylist = async(local: LocalPlaylist): Promise<RemoteSes
       dirId = page.directory
       return { name: page.name, tracks: result }
     }
-    await read()
     const write = async(method: string, tracks: Track[]) => {
       if (dirId === undefined) throw new WritebackError('incomplete')
       const mids = [...new Set(tracks.filter(track => track.songId == null || track.songType == null).map(track => track.key))]
