@@ -104,18 +104,20 @@ test('startup establishes desktop login, but periodic pre-window checks do not q
 })
 
 test('a transient startup verification failure retries before the renewal window', async() => {
-  let checks = 0
-  const f = fixture({ cookie: timeCookie(), verify: async() => ++checks === 1 ? 'unknown' : 'valid' })
-  await f.check('startup')
-  assert.equal(f.getSnapshot().state, 'unverified')
-  f.advance(30 * 60_000 - 1)
-  await f.check('foreground')
-  assert.equal(checks, 1)
-  f.advance(1)
-  await f.check('timer')
-  assert.equal(checks, 2)
-  assert.equal(f.renewCount(), 0)
-  assert.equal(f.getSnapshot().state, 'valid')
+  for (const cookie of [timeCookie(), fake.wx]) {
+    let checks = 0
+    const f = fixture({ cookie, verify: async() => ++checks === 1 ? 'unknown' : 'valid' })
+    await f.check('startup')
+    assert.equal(f.getSnapshot().state, 'unverified')
+    f.advance(30 * 60_000 - 1)
+    await f.check('foreground')
+    assert.equal(checks, 1)
+    f.advance(1)
+    await f.check('timer')
+    assert.equal(checks, 2)
+    assert.equal(f.renewCount(), 0)
+    assert.equal(f.getSnapshot().state, 'valid')
+  }
 })
 
 test('72h key renews 24h before the deadline; OAuth access expiry is unrelated', async() => {
@@ -129,6 +131,38 @@ test('72h key renews 24h before the deadline; OAuth access expiry is unrelated',
     await f.check('startup')
     assert.equal(f.renewCount(), 1)
   }
+})
+
+test('a successful reply with the same known expiry retries after the normal backoff', async() => {
+  const before = timeCookie() + '; psrf_musickey_expiresAt=' + (now + 72 * 3600_000) / 1000
+  for (const after of [before, before.replace('sentinel_access', 'new_access')]) {
+    const f = fixture({ cookie: before, renew: async() => ({ cookie: after }) })
+    f.advance(48 * 3600_000)
+    await f.check('timer')
+    assert.equal(f.renewCount(), 1)
+    assert.equal(f.currentCookie(), after)
+    assert.equal(f.getSnapshot().state, 'valid')
+    f.advance(30 * 60_000 - 1)
+    await f.check('foreground')
+    assert.equal(f.renewCount(), 1)
+    f.advance(1)
+    await f.check('timer')
+    assert.equal(f.renewCount(), 2)
+  }
+})
+
+test('a validated rotated key without timestamps waits 48 hours before renewing again', async() => {
+  const f = fixture({ cookie: timeCookie() })
+  f.advance(48 * 3600_000)
+  assert.equal(await f.check('timer'), true)
+  assert.equal(f.currentCookie(), next)
+  f.advance(48 * 3600_000 - 1)
+  await f.check('timer')
+  await f.check('foreground')
+  assert.equal(f.renewCount(), 1)
+  f.advance(1)
+  await f.check('timer')
+  assert.equal(f.renewCount(), 2)
 })
 
 test('a short music-key lifetime retains a small lead rather than renewing immediately', async() => {
@@ -386,15 +420,20 @@ test('an unverified renewal candidate is not persisted or announced as valid', a
   assert.notEqual(f.getSnapshot().state, 'valid')
 })
 
-test('a failed periodic verification does not overwrite a prior valid session', async() => {
-  let state = 'valid'
-  const f = fixture({ cookie: fake.b, verify: async() => state })
+test('nonrenewable credentials skip quiet checks but still verify on startup, cookie changes and auth failures', async() => {
+  const checks = []
+  const f = fixture({ cookie: fake.b, verify: async cookie => { checks.push(cookie); return 'valid' } })
   await f.check('startup')
-  f.advance(3600_000)
-  state = 'unknown'
+  f.advance(72 * 3600_000)
   await f.check('timer')
+  await f.check('foreground')
+  assert.deepEqual(checks, [fake.b])
+  f.move(fake.wx)
+  await f.check('cookie')
+  await f.check('auth')
+  assert.deepEqual(checks, [fake.b, fake.wx, fake.wx])
+  assert.equal(f.renewCount(), 0)
   assert.equal(f.getSnapshot().state, 'valid')
-  assert.equal(f.currentCookie(), fake.b)
 })
 
 test('a successful renewal reply cannot dispatch a second read after leave and return to the same account', async() => {

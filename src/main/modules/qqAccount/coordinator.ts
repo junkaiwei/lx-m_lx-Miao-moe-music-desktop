@@ -37,7 +37,6 @@ export const createQQAccountCoordinator = (deps: Dependencies) => {
   let snapshot: QQLoginSnapshot = { state: 'none', version: -1, sequence: 0 }
   let retryAt = 0
   let nextRenewalAt = 0
-  let lastVerifiedAt = 0
   let flight: { version: number, promise: Promise<boolean> } | undefined
   let provisional: { before: string, cookie: string } | undefined
 
@@ -49,7 +48,7 @@ export const createQQAccountCoordinator = (deps: Dependencies) => {
 
   const reset = (current: QQAccountCredential) => {
     if (current.version === snapshot.version) return
-    retryAt = nextRenewalAt = lastVerifiedAt = 0
+    retryAt = nextRenewalAt = 0
     provisional = undefined
     const state = current.pending ? 'checking' : !current.cookie ? 'none' : parseQQWebCookie(current.cookie).complete ? 'checking' : 'incomplete'
     setState(current.version, state)
@@ -77,8 +76,7 @@ export const createQQAccountCoordinator = (deps: Dependencies) => {
     const credential = parseQQWebCookie(before.cookie)
     const due = credential.canRenew && now >= (nextRenewalAt || getRenewalTime(credential))
     if (now < retryAt) return Promise.resolve(false)
-    if (!due && !provisional && !retryAt && (reason === 'foreground' || reason === 'timer') &&
-      (credential.canRenew || now - lastVerifiedAt < hour)) return Promise.resolve(false)
+    if (!due && !provisional && !retryAt && (reason === 'foreground' || reason === 'timer')) return Promise.resolve(false)
     const next = { version: before.version, promise: Promise.resolve(false) }
     flight = next
     next.promise = (async() => {
@@ -90,7 +88,6 @@ export const createQQAccountCoordinator = (deps: Dependencies) => {
       if (!stillCurrent(before)) return false
       let renewed = false
       let attempted = false
-      lastVerifiedAt = deps.now()
       if (retryCandidate != null || due || (credential.canRenew && verification === 'invalid')) {
         attempted = true
         const result = retryCandidate ? { cookie: retryCandidate } : await deps.renew(before.cookie).catch(() => 'unknown' as const)
@@ -125,9 +122,11 @@ export const createQQAccountCoordinator = (deps: Dependencies) => {
             }
           }
           if (renewed || (candidate === before.cookie && nextIdentity === 'valid')) {
-            const serverTime = getRenewalTime(parseQQWebCookie(candidate))
-            nextRenewalAt = serverTime > deps.now() ? serverTime : deps.now() + defaultInterval
-            attempted = false
+            const refreshed = parseQQWebCookie(candidate)
+            const checkedAt = deps.now()
+            const serverTime = getRenewalTime(refreshed)
+            nextRenewalAt = serverTime || (refreshed.key !== credential.key ? checkedAt + defaultInterval : 0)
+            attempted = nextRenewalAt <= checkedAt
           }
         }
       }
