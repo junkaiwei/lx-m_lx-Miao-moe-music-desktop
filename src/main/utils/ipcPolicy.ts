@@ -81,6 +81,13 @@ add('winMain_', 'download_list_update save_sound_effect_eq_preset save_sound_eff
 add('winMain_', 'import_user_api', v => typeof v === 'string' && v.length <= 2 * 1024 * 1024)
 add('winMain_', 'cookie_login cookie_login_embedded cookie_login_embedded_cancel', oneOf('wy', 'tx', 'kg', 'kw', 'mg'))
 add('winMain_', 'webdav_read_source_backup qq_login_status', empty)
+checks.set('winMain_webdav_playlist_preferences', v => obj(v) && (
+  oneOf('download', 'pending')(v.action) ||
+  (v.action === 'upload' && obj(v.data) && Array.isArray(v.explicitAutoUpdate) && v.explicitAutoUpdate.length <= 10000 && strings(v.explicitAutoUpdate)) ||
+  (v.action === 'finish' && str(v.revision) && bool(v.selectionApplied) && Array.isArray(v.applied) && v.applied.length <= 10000 && strings(v.applied)) ||
+  (v.action === 'saveSelection' && str(v.revision) && typeof v.previous === 'string' && typeof v.selection === 'string') ||
+  (v.action === 'saveAutoUpdate' && str(v.revision) && obj(v.data) && Object.values(v.data).every(shape({ updateTime: finite, isAutoUpdate: bool })))
+))
 checks.set('winMain_qq_login_auth_failed', shape({ version: v => Number.isSafeInteger(v) && (v as number) >= 0, cookieTag: v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v) }))
 add('winMain_', 'webdav_action', oneOf('test', 'upload', 'download', 'sync'))
 add('winMain_', 'set_user_api', str)

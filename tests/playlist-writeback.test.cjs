@@ -36,7 +36,7 @@ function fixture(t, initial = {}) {
         ownerId: state.ownerId, capabilities: state.capabilities ?? { rename: true, order: true },
         setGuard: check => { guard = check },
         assertActive: () => { guard(); if (state.ownerId !== ownerId) throw Error('account changed') },
-        read: async() => { state.onRead?.(); return clone(state.remote) },
+        read: async() => { await state.onRead?.(); return clone(state.remote) },
         readForRefresh: state.readForRefresh,
         add: async tracks => {
           guard()
@@ -452,4 +452,42 @@ test('bound QQ refresh applies a single authenticated read and accepts a confirm
   assert.deepEqual(state.calls, [])
   assert.equal(postEnableReads, 0)
   assert.equal(details, 2)
+})
+
+test('restoring a verified binding records fresh baselines without sending any writes', async t => {
+  const { engine, state } = fixture(t, { remote: snapshot(['remote']) })
+  const expected = { source: 'wy', remoteId: '123', ownerId: '7' }
+  await engine.setEnabled('list', true, expected)
+  assert.deepEqual(state.saved.lists.list.local, state.local.snapshot)
+  assert.deepEqual(state.saved.lists.list.remote, state.remote)
+  await engine.run('list')
+  assert.deepEqual(state.calls, [])
+  const previous = clone(state.saved)
+  await engine.setEnabled('list', true, expected)
+  assert.deepEqual(state.saved, previous)
+  state.ownerId = '8'
+  await assert.rejects(engine.setEnabled('list', false, expected), /owner/)
+  assert.equal(state.saved.lists.list.enabled, true)
+  state.ownerId = '7'
+  await engine.setEnabled('list', false, expected)
+  assert.equal(state.saved.lists.list.enabled, false)
+  assert.deepEqual(state.calls, [])
+})
+
+
+test('guarded WebDAV restore cannot install a binding after configuration changes mid-read', async t => {
+  const { engine, state } = fixture(t)
+  const entered = deferred(), proceed = deferred()
+  let connection = 'A'
+  state.onRead = async() => { entered.resolve(); await proceed.promise }
+  const restore = engine.setEnabled('list', true, {
+    source: 'wy', remoteId: '123', ownerId: '7',
+    check: () => { if (connection !== 'A') throw new Error('local_changed') },
+  })
+  await entered.promise
+  connection = 'B'
+  proceed.resolve()
+  await assert.rejects(restore, /local_changed/)
+  assert.equal(state.saved, null)
+  assert.deepEqual(state.calls, [])
 })

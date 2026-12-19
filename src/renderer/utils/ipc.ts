@@ -7,9 +7,13 @@ import { clearArtworkCache, getArtworkCacheSize } from './artworkStorage'
 import type { WindowState } from '@common/config'
 import type { QQLoginContext, QQLoginSnapshot } from '@common/qqWebCookie'
 
+import type { PendingPlaylistPreferences, PlaylistPreferencesAction } from '@common/desktopPlaylistPrefs'
+
 type RemoveListener = () => void
 
 export const runWebDAV = async(operation: LX.WebDAV.Operation) => rendererInvoke<LX.WebDAV.Operation, LX.WebDAV.Result>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_action, operation)
+export const runWebDAVPlaylistPreferences = async(args: PlaylistPreferencesAction) =>
+  rendererInvoke<PlaylistPreferencesAction, PendingPlaylistPreferences | undefined>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_playlist_preferences, args)
 export const getWebDAVLastResult = async() => rendererInvoke<LX.WebDAV.Result | null>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_last_result)
 export const readWebDAVSourceBackup = async() => rendererInvoke<string>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_read_source_backup)
 

@@ -157,6 +157,7 @@ const modules = {
     webdav_action: 'webdav_action',
     webdav_last_result: 'webdav_last_result',
     webdav_read_source_backup: 'webdav_read_source_backup',
+    webdav_playlist_preferences: 'webdav_playlist_preferences',
     sync_get_server_devices: 'sync_get_server_devices',
     sync_remove_server_device: 'sync_remove_server_device',
 

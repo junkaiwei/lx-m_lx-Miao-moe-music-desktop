@@ -56,6 +56,12 @@
         <base-btn min :disabled="disabled || !form.url.trim()" @click="importSources">{{ $t('setting__sync_webdav_import_sources') }}</base-btn>
       </div>
       <p v-if="sourceStatus" class="p small" :class="$style.status" role="status" aria-live="polite">{{ sourceStatus }}</p>
+      <div class="p" :class="$style.buttons">
+        <base-btn min :disabled="disabled || !canUsePlaylistPreferences" @click="runPlaylistPreferences('upload')">{{ $t('setting__sync_webdav_playlist_prefs_upload') }}</base-btn>
+        <base-btn min :disabled="disabled || !canUsePlaylistPreferences" @click="runPlaylistPreferences('download')">{{ $t('setting__sync_webdav_playlist_prefs_download') }}</base-btn>
+        <base-btn min :disabled="disabled" @click="runPlaylistPreferences('retry')">{{ $t('setting__sync_webdav_playlist_prefs_retry') }}</base-btn>
+      </div>
+      <p v-if="playlistPreferencesStatus" class="p small" :class="$style.status" role="status" aria-live="polite">{{ playlistPreferencesStatus }}</p>
     </div>
   </dd>
 </template>
@@ -68,6 +74,7 @@ import { readWebDAVSourceBackup, updateSetting } from '@renderer/utils/ipc'
 import { webdav, runWebDAVAction } from '@renderer/store/webdav'
 import { useI18n } from '@renderer/plugins/i18n'
 import { dialog } from '@renderer/plugins/Dialog'
+import { restorePlaylistPreferences, uploadPlaylistPreferences } from '@renderer/utils/webdavPlaylistPreferences'
 import { importWebDAVSourceBackup } from '@renderer/core/customSourceImport'
 import SyncDiffPanel from '@renderer/components/common/SyncDiffPanel.vue'
 
@@ -79,12 +86,15 @@ for (const key of connectionKeys) watch(() => appSetting[`sync.webdav.${key}`], 
 const saving = ref(false)
 const sourceImporting = ref(false)
 const sourceStatus = ref('')
+const playlistPreferencesRunning = ref(false)
+const playlistPreferencesStatus = ref('')
 const saved = ref(false)
 const saveError = ref('')
 const intervalInput = ref<string | number>(5)
 watch(() => appSetting['sync.webdav.interval'], value => { intervalInput.value = value }, { immediate: true })
 const lastTime = computed(() => webdav.result ? new Date(webdav.result.time).toLocaleString() : '')
-const disabled = computed(() => saving.value || webdav.busy || sourceImporting.value)
+const disabled = computed(() => saving.value || webdav.busy || sourceImporting.value || playlistPreferencesRunning.value)
+const canUsePlaylistPreferences = computed(() => appSetting['sync.webdav.enable'] && form.url.trim())
 const dirty = computed(() => connectionKeys.some(key => form[key] != appSetting[`sync.webdav.${key}`]))
 const selected = computed(() => sections.filter(section => appSetting[`sync.webdav.${section}`]))
 const sectionEnabled = (section: LX.WebDAV.Section) => appSetting[`sync.webdav.${section}`]
@@ -144,6 +154,39 @@ const importSources = async() => {
         : ''
     sourceStatus.value = formatError(error, message, 'SOURCE_IMPORT_FAILED')
   } finally { sourceImporting.value = false }
+}
+
+const runPlaylistPreferences = async(action: 'upload' | 'download' | 'retry') => {
+  if (disabled.value) return
+  if (action !== 'retry' && !await dialog.confirm({
+    message: t(`setting__sync_webdav_playlist_prefs_confirm_${action}`),
+    confirmButtonText: t(`setting__sync_webdav_playlist_prefs_${action}`),
+    cancelButtonText: t('cancel_button_text'),
+  })) return
+  if (disabled.value) return
+  playlistPreferencesRunning.value = true
+  playlistPreferencesStatus.value = t('setting__sync_webdav_working')
+  try {
+    if (action !== 'retry' && dirty.value && !await saveConnection()) {
+      playlistPreferencesStatus.value = ''
+      return
+    }
+    if (action === 'upload') {
+      await uploadPlaylistPreferences()
+      playlistPreferencesStatus.value = t('setting__sync_webdav_playlist_prefs_uploaded')
+    } else {
+      const { restored, pending, selectionPending } = await restorePlaylistPreferences(action === 'retry')
+      playlistPreferencesStatus.value = [
+        t('setting__sync_webdav_playlist_prefs_result', { restored, pending }),
+        selectionPending ? t('setting__sync_webdav_playlist_prefs_selection_pending') : '',
+      ].filter(Boolean).join(' ')
+    }
+  } catch (error) {
+    const code = getErrorInfo(error).code
+    playlistPreferencesStatus.value = code === 'local_changed'
+      ? t('setting__sync_webdav_playlist_prefs_pending')
+      : formatError(error, t('setting__sync_webdav_error_local_error'), 'WEBDAV_PLAYLIST_PREFS_FAILED')
+  } finally { playlistPreferencesRunning.value = false }
 }
 
 const updateOption = async(key: string, value: boolean | number) => {

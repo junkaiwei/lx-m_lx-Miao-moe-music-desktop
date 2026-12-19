@@ -6,6 +6,7 @@ import {
   getListPrevSelectId as getListPrevSelectIdFromData,
   saveListUpdateInfo as saveListUpdateInfoFromData,
   getListUpdateInfo as getListUpdateInfoFromData,
+  runWebDAVPlaylistPreferences,
   saveSearchSetting as saveSearchSettingFromData,
   getSearchSetting as getSearchSettingFromData,
   saveSongListSetting as saveSongListSettingFromData,
@@ -109,12 +110,18 @@ export const setListUpdateInfo = async(info: LX.List.ListUpdateInfo) => {
   listUpdateInfo = info
   saveListUpdateInfo()
 }
-export const setListAutoUpdate = async(id: string, enable: boolean) => {
+export const setListAutoUpdate = async(id: string, enable: boolean, restore?: { revision: string, check: () => void }) => {
   await initListUpdateInfo()
-  const targetInfo = listUpdateInfo[id] ?? { updateTime: 0, isAutoUpdate: false }
-  targetInfo.isAutoUpdate = enable
+  restore?.check()
+  const targetInfo = { updateTime: listUpdateInfo[id]?.updateTime ?? 0, isAutoUpdate: enable }
+  if (restore) {
+    const data = Object.fromEntries(Object.entries(listUpdateInfo).map(([key, item]) => [key, { ...item }]))
+    data[id] = targetInfo
+    await runWebDAVPlaylistPreferences({ action: 'saveAutoUpdate', revision: restore.revision, data })
+    restore.check()
+  }
   listUpdateInfo[id] = targetInfo
-  saveListUpdateInfo()
+  if (!restore) saveListUpdateInfo()
 }
 export const setListUpdateTime = async(id: string, time: number) => {
   await initListUpdateInfo()

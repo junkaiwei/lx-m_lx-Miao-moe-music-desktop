@@ -1,6 +1,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import { randomUUID } from 'node:crypto'
+import { PLATFORM_PLAYLIST_PREFERENCES_FILE } from '@common/platformPlaylistPreferences'
 import { WebDAVError } from './errors'
 
 const MAX_BYTES = 32 * 1024 * 1024
@@ -36,7 +37,7 @@ export const resolveConfig = (config: LX.WebDAV.Config, fileName = FILE_NAME) =>
   if (parts.some(part => part == '.' || part == '..' || /[\\\x00-\x1f]/.test(part))) throw new WebDAVError('invalid_config')
   const directories = parts.map((_, index) => new URL(parts.slice(0, index + 1).map(encodeURIComponent).join('/') + '/', base))
   const directory = directories[directories.length - 1] ?? base
-  if (![FILE_NAME, 'playlists.json', 'user_apis.json'].includes(fileName)) throw new WebDAVError('invalid_config')
+  if (![FILE_NAME, 'playlists.json', 'user_apis.json', PLATFORM_PLAYLIST_PREFERENCES_FILE].includes(fileName)) throw new WebDAVError('invalid_config')
   return { base, directories, directory, file: new URL(fileName, directory) }
 }
 
