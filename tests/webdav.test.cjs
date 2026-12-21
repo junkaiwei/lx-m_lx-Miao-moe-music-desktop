@@ -42,7 +42,7 @@ async function fixture(t, selected = ['playlists']) {
     event_list: { list_data_restored() {} }, event_dislike: { dislike_data_restored() {} },
   }
   t.after(() => { global.lx = previousGlobal })
-  const load = createLoader({
+  const overrides = {
     ...builtins,
     '@common/defaultSetting': { default: defaults, __esModule: true },
     '@common/constants': constants,
@@ -57,12 +57,17 @@ async function fixture(t, selected = ['playlists']) {
       getLocalDislikeData: async() => local.dislike,
       setLocalDislikeData: async value => { local.dislike = value; local.writes.push('dislike') },
     },
-  })
+  }
+  const load = createLoader(overrides)
   const { isCompleted, portableDownloads, hash } = load('src/main/modules/webdav/data.ts')
   const { WebDAVError } = load('src/main/modules/webdav/errors.ts')
-  const revision = () => JSON.stringify([local.playlists, local.downloads, local.dislike])
+  const revision = selected => JSON.stringify({
+    playlists: selected.includes('playlists') ? local.playlists : undefined,
+    downloads: selected.some(section => section === 'downloadHistory' || section === 'downloadTasks') ? local.downloads : undefined,
+    dislike: selected.includes('dislike') ? local.dislike : undefined,
+  })
   Object.assign(global.lx.worker.dbService, {
-    webdavRevision: async() => revision(),
+    webdavRevision: async selected => revision(selected),
     webdavRead: async selected => {
       local.reads++
       const data = {}
@@ -70,11 +75,11 @@ async function fixture(t, selected = ['playlists']) {
       if (selected.includes('dislike')) data.dislike = local.dislike
       if (selected.includes('downloadHistory')) data.downloadHistory = structuredClone(local.downloads.filter(isCompleted))
       if (selected.includes('downloadTasks')) data.downloadTasks = structuredClone(local.downloads.filter(task => !isCompleted(task)))
-      return { data, revision: revision() }
+      return { data, revision: revision(selected), revisions: Object.fromEntries(selected.map(section => [section, revision([section])])) }
     },
     // The real database/file transaction is covered by backup-transaction.test.cjs.
     webdavRestore: async(root, data, files, selected, expected) => {
-      if (revision() !== expected) throw new WebDAVError('local_changed')
+      if (revision(selected) !== expected) throw new WebDAVError('local_changed')
       const hashes = {}
       if (data.downloadHistory !== undefined || data.downloadTasks !== undefined) {
         if (local.downloads.some(task => ['run', 'waiting'].includes(task.status))) throw new WebDAVError('downloads_running')
@@ -95,7 +100,11 @@ async function fixture(t, selected = ['playlists']) {
       return { hashes, dislike: data.dislike !== undefined ? local.dislike : undefined }
     },
   })
-  return { dav, local, settings, stores, load, run: load('src/main/modules/webdav/index.ts').runWebDAV }
+  return {
+    dav, local, settings, stores, load,
+    run: load('src/main/modules/webdav/index.ts').runWebDAV,
+    restart: () => createLoader(overrides)('src/main/modules/webdav/index.ts'),
+  }
 }
 
 test('imports can read only the LX-X source backup from the configured mobile directory', async t => {
@@ -182,12 +191,264 @@ test('automatic sync propagates a single-side edit and detects two-side changes 
   assert.equal((await f.run('sync')).success, true)
 })
 
-test('first sync pulls into an empty library but asks to resolve existing different libraries', async t => {
+test('a conflict preserves its data and unselected fields while an unrelated upload and download complete', async t => {
+  const f = await fixture(t, ['playlists', 'settings', 'dislike'])
+  await f.run('upload')
+  f.local.playlists.loveList.push(song('local-edit'))
+  f.local.dislike = 'Only local changed'
+  const remote = JSON.parse(f.dav.files.get(f.dav.file)).data
+  remote.settings['player.volume'] = 0.25
+  remote.futureSection = { keep: true }
+  f.dav.seed({ ...remote, playlists: playlists('remote-edit') })
+  const originalPlaylist = f.dav.files.get(f.dav.playlistFile)
+
+  const partial = await f.run('sync')
+  assert.equal(partial.success, false)
+  assert.equal(partial.error, 'conflict')
+  assert.deepEqual(partial.sections, ['playlists'])
+  assert.deepEqual(Object.keys(partial.conflictSnapshot.items), ['playlists'])
+  assert.deepEqual(partial.uploaded, ['dislike'])
+  assert.deepEqual(partial.downloaded, ['settings'])
+  assert.equal(f.settings['player.volume'], 0.25)
+  const merged = JSON.parse(f.dav.files.get(f.dav.file)).data
+  assert.equal(merged.dislike, f.local.dislike)
+  assert.equal(merged.settings['player.volume'], 0.25)
+  assert.deepEqual(merged.futureSection, remote.futureSection)
+  assert.equal(f.dav.files.get(f.dav.playlistFile), originalPlaylist)
+  assert.deepEqual(f.local.playlists.loveList.map(track => track.id), ['wy_local-edit'])
+})
+
+test('two conflicts in the same cloud file do not block an independent field or overwrite an unchecked one', async t => {
+  const f = await fixture(t, ['downloadTasks', 'settings', 'dislike'])
+  await f.run('upload')
+  f.settings['player.volume'] = 0.35
+  f.local.downloads.push(task('new-local-task'))
+  f.local.dislike = 'Only local changed'
+  const remote = JSON.parse(f.dav.files.get(f.dav.file)).data
+  remote.settings['player.volume'] = 0.25
+  remote.downloadTasks = [task('new-cloud-task')]
+  remote.futureSection = ['unknown']
+  f.dav.seed(remote)
+
+  const partial = await f.run('sync')
+  assert.deepEqual(Object.keys(partial.conflictSnapshot.items).sort(), ['downloadTasks', 'settings'])
+  assert.deepEqual(partial.uploaded, ['dislike'])
+  assert.deepEqual(partial.downloaded, [])
+  assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.file)).data, { ...remote, dislike: f.local.dislike })
+
+  const chosen = await f.run('resolve', { selection: { settings: 'local' }, expected: partial.conflictSnapshot })
+  assert.deepEqual(chosen.uploaded, ['settings'])
+  assert.deepEqual(chosen.downloaded, [])
+  assert.deepEqual(Object.keys(chosen.conflictSnapshot.items), ['downloadTasks'])
+  const after = JSON.parse(f.dav.files.get(f.dav.file)).data
+  assert.equal(after.settings['player.volume'], 0.35)
+  assert.deepEqual(after.downloadTasks, remote.downloadTasks)
+  assert.deepEqual(after.futureSection, remote.futureSection)
+  assert(f.local.downloads.some(item => item.id === 'task_new-local-task'))
+  assert(!f.local.downloads.some(item => item.id === 'task_new-cloud-task'))
+})
+
+test('inspect is read-only and resolving one conflict never applies other pending choices', async t => {
+  const f = await fixture(t, ['playlists', 'settings', 'dislike'])
+  await f.run('upload')
+  const remote = JSON.parse(f.dav.files.get(f.dav.file)).data
+  remote.settings['player.volume'] = 0.25
+  f.settings['player.volume'] = 0.35
+  f.local.playlists.loveList.push(song('local-edit'))
+  f.dav.seed({ ...remote, playlists: playlists('remote-edit') })
+  assert.deepEqual((await f.run('sync')).sections, ['playlists', 'settings'])
+
+  f.local.dislike = 'Changed while conflict is open'
+  f.dav.requests.length = 0
+  const preview = await f.run('inspect')
+  assert.deepEqual(Object.keys(preview.conflictSnapshot.items), ['playlists', 'settings'])
+  assert(f.dav.requests.length && f.dav.requests.every(req => req.method === 'GET'))
+  assert.deepEqual(f.local.writes, [])
+
+  const resolved = await f.run('resolve', { selection: { playlists: 'remote' }, expected: preview.conflictSnapshot })
+  assert.deepEqual(resolved.downloaded, ['playlists'])
+  assert.deepEqual(resolved.uploaded, [])
+  assert.deepEqual(Object.keys(resolved.conflictSnapshot.items), ['settings'])
+  assert.equal(f.settings['player.volume'], 0.35)
+  assert.equal(f.local.playlists.defaultList[0].id, 'wy_remote-edit')
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.dislike, 'Example')
+  assert(f.dav.requests.every(req => req.method === 'GET'))
+})
+
+test('a stale conflict selection is rejected after changes to either side or the WebDAV target', async t => {
+  for (const changed of ['local', 'remote', 'target']) await t.test(changed, async t => {
+    const f = await fixture(t)
+    await f.run('upload')
+    f.local.playlists.loveList.push(song('local-edit'))
+    f.dav.seed({ playlists: playlists('remote-edit') })
+    const { conflictSnapshot } = await f.run('sync')
+    assert(conflictSnapshot?.items.playlists)
+    if (changed === 'local') f.local.playlists.loveList.push(song('late-local'))
+    if (changed === 'remote') f.dav.seed({ playlists: playlists('late-remote') })
+    if (changed === 'target') {
+      f.settings['sync.webdav.playlistsDirectory'] = 'Another'
+      f.dav.directories.add('/dav/Another/')
+      f.dav.files.set('/dav/Another/playlists.json', f.dav.files.get(f.dav.playlistFile))
+    }
+    const local = structuredClone(f.local.playlists)
+    const cloud = [...f.dav.files]
+    f.dav.requests.length = 0
+    const result = await f.run('resolve', { selection: { playlists: 'remote' }, expected: conflictSnapshot })
+    assert.equal(result.success, false)
+    assert.deepEqual(result.downloaded, [])
+    assert.deepEqual(result.uploaded, [])
+    assert.deepEqual(f.local.playlists, local)
+    assert.deepEqual([...f.dav.files], cloud)
+    assert.deepEqual(f.local.writes, [])
+    assert(!f.dav.requests.some(req => req.method === 'PUT'))
+    if (changed !== 'target') assert.notDeepEqual(result.conflictSnapshot?.items.playlists, conflictSnapshot.items.playlists)
+  })
+})
+
+test('after a partial write and restart, successful fields are not retried and unresolved conflicts remain', async t => {
+  const f = await fixture(t, ['playlists', 'settings', 'dislike'])
+  await f.run('upload')
+  const remote = JSON.parse(f.dav.files.get(f.dav.file)).data
+  remote.settings['player.volume'] = 0.25
+  f.settings['player.volume'] = 0.35
+  f.local.playlists.loveList.push(song('only-local-playlist'))
+  f.local.dislike = 'Only local changed'
+  f.dav.files.set(f.dav.file, JSON.stringify(snapshot(remote)))
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method !== 'PUT' || req.url !== f.dav.file) return
+    res.writeHead(503).end()
+    return true
+  }
+  const incomplete = await f.run('sync')
+  assert.equal(incomplete.success, false)
+  assert.deepEqual(incomplete.uploaded, ['playlists'])
+  assert(incomplete.conflictSnapshot?.items.settings)
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.dislike, 'Example')
+  const cloudPlaylist = f.dav.files.get(f.dav.playlistFile)
+  f.dav.control.beforeRequest = null
+
+  const resumed = f.restart()
+  // An unrelated connection check must not make the persisted conflict unfindable.
+  await resumed.runWebDAV('test')
+  const inspect = await resumed.runWebDAV('inspect')
+  assert(inspect.conflictSnapshot?.items.settings)
+  f.dav.requests.length = 0
+  const retry = await resumed.runWebDAV('sync')
+  assert.deepEqual(retry.uploaded, ['dislike'])
+  assert.deepEqual(Object.keys(retry.conflictSnapshot.items), ['settings'])
+  assert.equal(f.dav.files.get(f.dav.playlistFile), cloudPlaylist)
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.settings['player.volume'], 0.25)
+  assert.deepEqual(f.dav.requests.filter(req => req.method === 'PUT').map(req => req.path), [f.dav.file])
+})
+
+test('an unexpectedly missing cloud file cannot be applied as an empty remote playlist', async t => {
+  const f = await fixture(t)
+  await f.run('upload')
+  f.dav.files.delete(f.dav.playlistFile)
+  const original = structuredClone(f.local.playlists)
+  const { conflictSnapshot } = await f.run('sync')
+  assert.equal(conflictSnapshot.items.playlists.remoteMissing, true)
+  assert(!f.dav.files.has(f.dav.playlistFile))
+  const result = await f.run('resolve', { selection: { playlists: 'remote' }, expected: conflictSnapshot })
+  assert.deepEqual(result.downloaded, [])
+  assert.deepEqual(f.local.playlists, original)
+  assert.deepEqual(f.local.writes, [])
+  assert(!f.dav.files.has(f.dav.playlistFile))
+
+  const fresh = await f.run('inspect')
+  const rebuild = await f.run('resolve', { selection: { playlists: 'local' }, expected: fresh.conflictSnapshot })
+  assert.deepEqual(rebuild.uploaded, ['playlists'])
+  assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data, { ...original, tempList: [] })
+  assert.equal(f.dav.requests.findLast(req => req.method === 'PUT').headers['if-none-match'], '*')
+})
+
+test('a missing previously synced mobile file never falls back to stale legacy playlists', async t => {
+  const f = await fixture(t)
+  f.dav.seedLegacy({ playlists: playlists('old-lxm') })
+  assert.equal((await f.run('upload')).success, true)
+  f.dav.files.delete(f.dav.playlistFile)
+  f.dav.requests.length = 0
+  const result = await f.run('sync')
+  assert.equal(result.conflictSnapshot?.items.playlists?.remoteMissing, true)
+  assert.deepEqual(result.uploaded, [])
+  assert.deepEqual(result.downloaded, [])
+  assert.equal(f.local.playlists.defaultList[0].id, 'wy_1')
+  assert(!f.dav.files.has(f.dav.playlistFile))
+  assert(!f.dav.requests.some(req => req.method === 'PUT'))
+})
+
+test('an edit to another local section during a read does not block an independent download or lose the edit', async t => {
+  const f = await fixture(t, ['playlists', 'dislike'])
+  await f.run('upload')
+  f.dav.files.set(f.dav.file, JSON.stringify(snapshot({ dislike: 'new cloud rule' })))
+  f.dav.control.beforeRequest = req => {
+    if (req.method === 'GET' && req.url === f.dav.file) f.local.playlists.loveList.push(song('during-network'))
+  }
+  const result = await f.run('sync')
+  assert.deepEqual(result.downloaded, ['dislike'])
+  assert.equal(f.local.dislike, 'new cloud rule')
+  assert.deepEqual(f.local.playlists.loveList.map(track => track.id), ['wy_during-network'])
+  assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.loveList, [])
+
+  f.dav.control.beforeRequest = null
+  assert.deepEqual((await f.run('sync')).uploaded, ['playlists'])
+  assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.loveList.map(track => track.id), ['wy_during-network'])
+})
+
+test('the real worker revision boundary permits multiple independent restores in one round', async t => {
+  const f = await fixture(t, ['playlists', 'downloadHistory', 'settings', 'dislike'])
+  const db = global.lx.worker.dbService
+  const { webdavRead, webdavRevision, webdavRestore } = db
+  const syncRevisions = f.load('src/main/worker/dbService/syncRevision.ts')
+  const revision = async sections => JSON.stringify([await webdavRevision(sections), syncRevisions.syncRevision(sections)])
+  let worker
+  createLoader({
+    './db': { init() {} },
+    '../utils/worker': { exposeWorker(methods) { worker = methods } },
+    './modules/index': { list: {}, lyric: {}, music_url: {}, music_other_source: {}, download: {}, dislike_list: {} },
+    './backup': {
+      async webdavRead(sections) {
+        const result = await webdavRead(sections)
+        return {
+          ...result, revision: await revision(sections),
+          revisions: Object.fromEntries(await Promise.all(sections.map(async section => [section, await revision([section])]))),
+        }
+      },
+      webdavRevision: revision,
+      async webdavRestore(root, data, files, sections, expected) {
+        if (await revision(sections) !== expected) throw new Error('local_changed')
+        return webdavRestore(root, data, files, sections, JSON.parse(expected)[0])
+      },
+    },
+    './library': {},
+    './syncRevision': syncRevisions,
+  })('src/main/worker/dbService/index.ts')
+  Object.assign(db, worker)
+
+  assert.equal((await f.run('upload')).success, true)
+  f.dav.seed({ playlists: playlists('new'), downloadHistory: [task('new', true)], settings: { 'player.volume': 0.63 }, dislike: 'remote' })
+  const result = await f.run('sync')
+  assert.equal(result.success, true, JSON.stringify(result))
+  assert.deepEqual(result.downloaded, ['playlists', 'downloadHistory', 'settings', 'dislike'])
+  assert.deepEqual((await f.run('sync')).uploaded, [])
+})
+
+test('first sync pulls into an empty library without a pending conflict', async t => {
+  const f = await fixture(t)
+  f.dav.seed({ playlists: playlists('remote') })
+  f.local.playlists = playlists()
+  assert.deepEqual((await f.run('sync')).downloaded, ['playlists'])
+  assert.equal(f.local.playlists.defaultList[0].id, 'wy_remote')
+})
+
+test('an existing conflict must still be resolved if the user empties the local library', async t => {
   const f = await fixture(t)
   f.dav.seed({ playlists: playlists('remote') })
   assert.equal((await f.run('sync')).error, 'conflict')
   f.local.playlists = playlists()
-  assert.deepEqual((await f.run('sync')).downloaded, ['playlists'])
+  assert.equal((await f.run('sync')).error, 'conflict')
+  const preview = await f.run('inspect')
+  assert.deepEqual((await f.run('resolve', { selection: { playlists: 'remote' }, expected: preview.conflictSnapshot })).downloaded, ['playlists'])
   assert.equal(f.local.playlists.defaultList[0].id, 'wy_remote')
 })
 
@@ -264,7 +525,10 @@ test('conditional PUT rejects concurrent remote edits and does not advance the b
   f.dav.control.beforeRequest = (req) => {
     if (req.method === 'PUT') f.dav.seed({ playlists: playlists('other-device') })
   }
+  const start = f.dav.requests.length
   assert.equal((await f.run('sync')).error, 'remote_changed')
+  const attempted = f.dav.requests.slice(start).filter(req => req.path === f.dav.playlistFile)
+  assert.deepEqual(attempted.map(req => req.method), ['GET', 'PUT', 'GET'], '412 must reread, not retry an overwrite')
   assert.equal(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.defaultList[0].id, 'wy_other-device')
   assert.deepEqual(f.stores.get('webdav').baseline, baseline)
 })
@@ -293,6 +557,34 @@ test('active downloads are never replaced and missing cloud data cannot clear lo
   f.dav.seed({ downloadTasks: [] })
   assert.equal((await f.run('download')).error, 'downloads_running')
   assert.deepEqual(f.local.writes, [])
+})
+
+test('a download safety gate skips only download restores, preserves their baseline, and retries them later', async t => {
+  const f = await fixture(t, ['downloadHistory', 'downloadTasks', 'settings'])
+  assert.equal((await f.run('upload')).success, true)
+  const previous = structuredClone(f.stores.get('webdav').baseline.data)
+  const saved = JSON.parse(f.dav.files.get(f.dav.file)).data
+  saved.settings['player.volume'] = 0.25
+  saved.downloadHistory = [task('cloud-history', true)]
+  saved.downloadTasks = [task('cloud-task')]
+  f.dav.seed(saved)
+  f.local.downloads[1].status = 'run'
+  const active = structuredClone(f.local.downloads)
+
+  const partial = await f.run('sync', undefined, true)
+  assert.equal(partial.success, false)
+  assert.deepEqual(partial.downloaded, ['settings'])
+  assert.equal(f.settings['player.volume'], 0.25)
+  assert.deepEqual(f.local.downloads, active)
+  assert.deepEqual(f.stores.get('webdav').baseline.data.downloadHistory, previous.downloadHistory)
+  assert.deepEqual(f.stores.get('webdav').baseline.data.downloadTasks, previous.downloadTasks)
+
+  f.local.downloads[1].status = 'pause'
+  const retry = await f.run('sync')
+  assert.equal(retry.success, true)
+  assert.deepEqual(retry.downloaded, ['downloadHistory', 'downloadTasks'])
+  assert.deepEqual(f.local.downloads.map(task => task.id), ['task_cloud-history', 'task_cloud-task'])
+  assert.deepEqual(f.local.writes, ['settings', 'downloads'])
 })
 
 test('cross-origin redirects never forward credentials and servers without validators cannot overwrite a snapshot', async t => {
@@ -431,6 +723,61 @@ test('existing LXM-only playlist snapshot migrates to mobile file without replac
   assert.equal(f.dav.files.get(f.dav.file), before)
   assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.userList, [])
   assert.equal((await f.run('sync')).success, true)
+})
+
+test('a legacy playlist conflict neither migrates nor cleans the playlist while another field uploads', async t => {
+  const f = await fixture(t, ['playlists', 'dislike'])
+  const old = playlists('legacy')
+  old.userList.push({ id: 'userlist_mg_sync_old', name: 'Old Cookie list', list: [song('legacy-private')] })
+  f.dav.seedLegacy({ playlists: old, dislike: '' })
+  // Get an agreed baseline through an initially equal dislike value, but leave the playlist conflict.
+  f.local.dislike = ''
+  const first = await f.run('sync')
+  assert.deepEqual(Object.keys(first.conflictSnapshot.items), ['playlists'])
+  f.local.dislike = 'Only local changed'
+  const partial = await f.run('sync')
+  assert.deepEqual(partial.uploaded, ['dislike'])
+  assert.deepEqual(Object.keys(partial.conflictSnapshot.items), ['playlists'])
+  assert(!f.dav.files.has(f.dav.playlistFile))
+  assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.file)).data.playlists, old)
+})
+
+test('explicitly choosing a legacy cloud playlist migrates it before marking it synced', async t => {
+  const f = await fixture(t, ['playlists'])
+  f.dav.seedLegacy({ playlists: playlists('legacy-cloud') })
+  const first = await f.run('sync')
+  assert.equal(first.error, 'conflict')
+  assert(!f.dav.files.has(f.dav.playlistFile))
+  const resolved = await f.run('resolve', { selection: { playlists: 'remote' }, expected: first.conflictSnapshot })
+  assert.equal(resolved.success, true)
+  assert.deepEqual(resolved.downloaded, ['playlists'])
+  assert.equal(f.local.playlists.defaultList[0].id, 'wy_legacy-cloud')
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.defaultList[0].id, 'wy_legacy-cloud')
+  assert.equal((await f.restart().runWebDAV('sync')).success, true)
+})
+
+test('a failed legacy playlist migration retries without marking that section synced', async t => {
+  const f = await fixture(t, ['playlists', 'dislike'])
+  f.local.playlists = playlists()
+  f.local.dislike = ''
+  f.dav.seedLegacy({ playlists: playlists('old-lxm'), dislike: '' })
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method !== 'PUT' || req.url !== f.dav.playlistFile) return
+    res.writeHead(503).end()
+    return true
+  }
+  const failed = await f.run('sync')
+  assert.equal(failed.success, false)
+  assert.deepEqual(failed.downloaded, [])
+  assert.deepEqual(f.local.playlists.defaultList, [])
+  assert(!f.dav.files.has(f.dav.playlistFile))
+  f.dav.control.beforeRequest = null
+
+  const retry = await f.restart().runWebDAV('sync')
+  assert.equal(retry.success, true)
+  assert.deepEqual(retry.downloaded, ['playlists'])
+  assert.equal(f.local.playlists.defaultList[0].id, 'wy_old-lxm')
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.defaultList[0].id, 'wy_old-lxm')
 })
 
 test('invalid mobile playlist file is rejected before local or cloud writes', async t => {

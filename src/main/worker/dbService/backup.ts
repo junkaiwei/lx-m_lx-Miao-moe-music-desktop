@@ -158,7 +158,7 @@ export const webdavRead = (sections: LX.WebDAV.Section[]) => {
     if (sections.includes('downloadHistory')) data.downloadHistory = tasks.filter(isCompleted)
     if (sections.includes('downloadTasks')) data.downloadTasks = tasks.filter(task => !isCompleted(task))
   }
-  return { data, revision: syncRevision(sections) }
+  return { data, revision: syncRevision(sections), revisions: Object.fromEntries(sections.map(section => [section, syncRevision([section])])) }
 }
 
 export const webdavRestore = async(root: string, data: LX.WebDAV.Data, files: BackupFile[], sections: LX.WebDAV.Section[], revision: string) => {

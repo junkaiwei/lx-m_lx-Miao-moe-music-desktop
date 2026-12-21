@@ -1,5 +1,5 @@
 <template>
-  <details v-if="diff?.total" :class="$style.panel" open>
+  <details v-if="diff?.total" :class="$style.panel" :open="expanded !== false">
     <summary>{{ title }} · {{ $t('sync_diff__items', { count: diff.total }) }}</summary>
     <div class="scroll" :class="$style.rows">
       <table>
@@ -13,7 +13,7 @@
 <script setup lang="ts">
 import type { SyncDiff, SyncDifference } from '@common/syncDiff'
 import { useI18n } from '@renderer/plugins/i18n'
-defineProps<{ diff?: SyncDiff, title: string }>()
+defineProps<{ diff?: SyncDiff, title: string, expanded?: boolean }>()
 const t = useI18n()
 const changeLabel = (kind: SyncDiff['changes'][number]['kind']) => ({ added: t('sync_diff__added'), removed: t('sync_diff__removed'), renamed: t('sync_diff__renamed'), changed: t('sync_diff__changed') })[kind]
 const scopeLabel = (change: SyncDifference) => change.scopeKind === 'playlist' ? t('sync_diff__playlist') : change.scope

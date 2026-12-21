@@ -47,22 +47,55 @@
         <base-btn min :disabled="disabled || !canSync" @click="run('download')">{{ $t('setting__sync_webdav_download') }}</base-btn>
       </div>
       <div class="p small" :class="$style.status" role="status" aria-live="polite">
-        <span>{{ statusText }}</span>
-        <span v-if="!webdav.busy && webdav.result">{{ $t('setting__sync_webdav_last_time', { time: lastTime }) }}</span>
+        <div :class="$style.buttons">
+          <span>{{ statusText }}</span>
+          <base-btn v-if="pendingCount" min :disabled="disabled || !canSync || dirty" @click="inspectConflicts">{{ $t('setting__sync_webdav_handle_conflicts', { count: pendingCount }) }}</base-btn>
+        </div>
+        <span v-if="!webdav.busy && webdav.result">
+          {{ $t('setting__sync_webdav_last_time', { time: lastTime }) }}
+          <template v-if="lastSuccessTime"> · {{ $t('setting__sync_status_last_success', { time: lastSuccessTime }) }}</template>
+        </span>
       </div>
-      <SyncDiffPanel :diff="webdav.result?.diff" :title="$t('setting__sync_webdav_diff_title')" />
 
       <div class="p" :class="$style.buttons">
         <base-btn min :disabled="disabled || !form.url.trim()" @click="importSources">{{ $t('setting__sync_webdav_import_sources') }}</base-btn>
       </div>
       <p v-if="sourceStatus" class="p small" :class="$style.status" role="status" aria-live="polite">{{ sourceStatus }}</p>
     </div>
+    <material-modal :show="conflictOpen" :bg-close="!webdav.busy" teleport="#view" width="640px" max-width="90%" max-height="85%" @close="closeConflicts" @after-enter="focusConflictDialog">
+      <form ref="conflictDialog" :class="$style.conflictDialog" role="dialog" aria-modal="true" aria-labelledby="webdav_conflict_title" tabindex="-1" @keydown.esc.prevent.stop="closeConflicts" @submit.prevent="resolveConflicts">
+        <h2 id="webdav_conflict_title">{{ $t('setting__sync_webdav_conflict_title') }}</h2>
+        <div :class="$style.conflictBody">
+          <p v-if="conflictNotice" role="status">{{ conflictNotice }}</p>
+          <fieldset v-for="section in conflictSections" :key="section" :class="$style.conflictGroup" :disabled="webdav.busy">
+            <legend>{{ $t('setting__sync_webdav_item_' + section) }}</legend>
+            <div :class="$style.conflictSides">
+              <label v-for="side in conflictSides" :key="side" :class="[$style.conflictSide, { [$style.chosen]: choices[section] === side }]">
+                <span :class="$style.conflictSideTitle">
+                  <input v-model="choices[section]" :name="'webdav-conflict-' + section" type="radio" :value="side" :disabled="side === 'remote' && preview?.conflictSnapshot?.items[section]?.remoteMissing" />
+                  {{ $t('setting__sync_webdav_conflict_' + side) }}
+                </span>
+                <span v-if="side === 'remote' && preview?.conflictSnapshot?.items[section]?.remoteMissing">{{ $t('setting__sync_webdav_conflict_missing') }}</span>
+                <ul v-else-if="preview?.conflictDetails?.[section]?.[side]?.length">
+                  <li v-for="(summary, index) in preview?.conflictDetails?.[section]?.[side]" :key="index">{{ section === 'settings' ? settingSummary(summary) : summary }}</li>
+                </ul>
+              </label>
+            </div>
+            <SyncDiffPanel v-if="section === 'playlists'" :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="false" />
+          </fieldset>
+        </div>
+        <div :class="$style.conflictActions">
+          <base-btn type="button" :disabled="webdav.busy" @click="closeConflicts">{{ $t('setting__sync_webdav_conflict_later') }}</base-btn>
+          <base-btn type="submit" :disabled="webdav.busy || !choiceCount">{{ $t('setting__sync_webdav_conflict_apply', { count: choiceCount }) }}</base-btn>
+        </div>
+      </form>
+    </material-modal>
   </dd>
 </template>
 
 <script setup lang="ts">
 import { formatError, getErrorInfo } from '@common/utils/errorMessage'
-import { computed, reactive, ref, watch } from '@common/utils/vueTools'
+import { computed, reactive, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 import { readWebDAVSourceBackup, updateSetting } from '@renderer/utils/ipc'
 import { webdav, runWebDAVAction } from '@renderer/store/webdav'
@@ -84,6 +117,12 @@ const saveError = ref('')
 const intervalInput = ref<string | number>(5)
 watch(() => appSetting['sync.webdav.interval'], value => { intervalInput.value = value }, { immediate: true })
 const lastTime = computed(() => webdav.result ? new Date(webdav.result.time).toLocaleString() : '')
+const lastSuccessTime = computed(() => {
+  const result = webdav.result
+  return result?.operation !== 'test' && result?.lastSuccess && result.lastSuccess !== result.time
+    ? new Date(result.lastSuccess).toLocaleString()
+    : ''
+})
 const disabled = computed(() => saving.value || webdav.busy || sourceImporting.value)
 const dirty = computed(() => connectionKeys.some(key => form[key] != appSetting[`sync.webdav.${key}`]))
 const selected = computed(() => sections.filter(section => appSetting[`sync.webdav.${section}`]))
@@ -91,19 +130,86 @@ const sectionEnabled = (section: LX.WebDAV.Section) => appSetting[`sync.webdav.$
 const canSync = computed(() => appSetting['sync.webdav.enable'] && selected.value.length && form.url.trim())
 const sectionNames = (items: readonly LX.WebDAV.Section[]) => items.map(section => t(`setting__sync_webdav_item_${section}`)).join(t('sync_diff__list_separator'))
 
+const describeError = (result: LX.WebDAV.Result) => {
+  const message = t(`setting__sync_webdav_error_${result.error ?? 'local_error'}`)
+  if (result.diagnostic) return formatError(result.diagnostic, message, 'WEBDAV_LOCAL_ERROR')
+  return formatError({ code: result.statusCode ? `HTTP_${result.statusCode}` : `WEBDAV_${(result.error ?? 'local_error').toUpperCase()}`, message }, result.sections?.length ? sectionNames(result.sections) : '')
+}
+const pendingCount = computed(() => Object.keys(webdav.pending?.items ?? {}).length)
 const statusText = computed(() => {
   if (webdav.busy) return t('setting__sync_webdav_working')
   const result = webdav.result
   if (!result) return t('setting__sync_webdav_idle')
-  if (!result.success) {
-    const message = t(`setting__sync_webdav_error_${result.error ?? 'local_error'}`)
-    if (result.diagnostic) return formatError(result.diagnostic, message, 'WEBDAV_LOCAL_ERROR')
-    return formatError({ code: result.statusCode ? `HTTP_${result.statusCode}` : `WEBDAV_${(result.error ?? 'local_error').toUpperCase()}`, message }, result.sections?.length ? sectionNames(result.sections) : '')
+  if (result.operation === 'test' && result.success) return t('setting__sync_webdav_test_success')
+  const count = Object.keys(result.conflictSnapshot?.items ?? {}).length
+  const totals = { uploaded: result.uploaded.length, downloaded: result.downloaded.length, count }
+  const failures = result.failures?.length ? result.failures.map(({ sections, error }) => describeError({
+    ...result, sections, error, diagnostic: undefined, statusCode: undefined,
+  })).join('\n') : undefined
+  if (count || (!result.success && (totals.uploaded || totals.downloaded))) {
+    const summary = count
+      ? t('setting__sync_webdav_conflict_summary', totals)
+      : t('setting__sync_webdav_partial_summary', totals)
+    const error = failures ?? (!result.success && result.error !== 'conflict' ? describeError(result) : '')
+    return error ? summary + '\n' + error : summary
   }
-  if (result.operation == 'test') return t('setting__sync_webdav_test_success')
-  if (!result.uploaded.length && !result.downloaded.length) return t('setting__sync_webdav_up_to_date')
-  return t('setting__sync_webdav_success', { uploaded: result.uploaded.length, downloaded: result.downloaded.length })
+  if (!result.success) return failures ?? describeError(result)
+  if (!totals.uploaded && !totals.downloaded) return t('setting__sync_webdav_up_to_date')
+  return t('setting__sync_webdav_success', totals)
 })
+
+const settingLabels = {
+  'common.font': 'setting__basic_font',
+  'common.fontSize': 'setting__basic_font_size',
+  'common.langId': 'setting__basic_lang',
+  'common.randomAnimate': 'setting__basic_animation',
+  'player.volume': 'mini_player__volume',
+  'player.volumeNormalization': 'setting__play_volume_normalization',
+  'desktopLyric.style.font': 'setting__desktop_lyric_font',
+} as const
+const settingSummary = (summary: string) => {
+  const split = summary.indexOf(': ')
+  if (split < 0) return summary
+  const key = summary.slice(0, split) as keyof typeof settingLabels
+  return Object.hasOwn(settingLabels, key) ? t(settingLabels[key]) + summary.slice(split) : summary
+}
+
+const conflictSides = ['local', 'remote'] as const
+const conflictOpen = ref(false)
+const conflictDialog = ref<HTMLFormElement>()
+const preview = shallowRef<LX.WebDAV.Result>()
+const choices = ref<Partial<Record<LX.WebDAV.Section, typeof conflictSides[number]>>>({})
+const conflictNotice = ref('')
+const conflictSections = computed(() => sections.filter(section => preview.value?.conflictSnapshot?.items[section] && preview.value.conflictDetails?.[section]))
+const choiceCount = computed(() => Object.values(choices.value).filter(Boolean).length)
+const focusConflictDialog = () => { conflictDialog.value?.focus() }
+const closeConflicts = () => {
+  if (webdav.busy) return
+  conflictOpen.value = false
+  preview.value = undefined
+  choices.value = {}
+  conflictNotice.value = ''
+}
+const showConflicts = (result: LX.WebDAV.Result) => {
+  preview.value = !result.success && result.error !== 'conflict' && !result.conflictDetails ? undefined : result
+  choices.value = {}
+  conflictOpen.value = true
+  conflictNotice.value = result.success || result.error === 'conflict' ? '' : describeError(result)
+}
+const inspectConflicts = async() => {
+  if (disabled.value || dirty.value || !canSync.value) return
+  const result = await runWebDAVAction('inspect')
+  if (!result) return
+  if (Object.keys(result.conflictSnapshot?.items ?? {}).length || !result.success) showConflicts(result)
+}
+const resolveConflicts = async() => {
+  const expected = preview.value?.conflictSnapshot
+  if (webdav.busy || !expected || !choiceCount.value) return
+  const result = await runWebDAVAction('resolve', { expected, selection: { ...choices.value } })
+  if (!result) return
+  if (Object.keys(result.conflictSnapshot?.items ?? {}).length || !result.success) showConflicts(result)
+  else closeConflicts()
+}
 
 const saveConnection = async() => {
   saving.value = true
@@ -154,7 +260,7 @@ const setInterval = (value: string) => {
   intervalInput.value = Math.max(1, Math.min(1440, Math.round(Number(value)) || 5))
   void updateOption('sync.webdav.interval', intervalInput.value)
 }
-const run = async(operation: LX.WebDAV.Operation) => {
+const run = async(operation: 'test' | 'sync' | 'upload' | 'download') => {
   if (disabled.value) return
   if (operation == 'upload' || operation == 'download') {
     if (!await dialog.confirm({
@@ -163,7 +269,9 @@ const run = async(operation: LX.WebDAV.Operation) => {
       cancelButtonText: t('cancel_button_text'),
     })) return
   }
-  if (await saveConnection()) await runWebDAVAction(operation)
+  if (!await saveConnection()) return
+  const result = await runWebDAVAction(operation)
+  if (operation === 'sync' && result && Object.keys(result.conflictSnapshot?.items ?? {}).length) await inspectConflicts()
 }
 </script>
 
@@ -202,5 +310,57 @@ const run = async(operation: LX.WebDAV.Operation) => {
   line-height: 1.6;
   overflow-wrap: anywhere;
   white-space: pre-line;
+}
+.conflictDialog {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 24px 20px;
+  line-height: 1.6;
+  h2 { flex: none; margin-bottom: 12px; font-size: 18px; }
+}
+.conflictBody {
+  min-height: 0;
+  overflow: auto;
+  padding: 2px;
+}
+.conflictGroup {
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  legend { padding-right: 8px; font-weight: 600; }
+}
+.conflictSides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.conflictSide {
+  display: block;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  &:focus-within { box-shadow: var(--focus-ring); }
+  &.chosen { background-color: var(--color-primary-background-hover); }
+  &:has(input:disabled) { opacity: .7; cursor: default; }
+  ul { padding-left: 20px; }
+}
+.conflictSideTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.conflictActions {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
 }
 </style>
