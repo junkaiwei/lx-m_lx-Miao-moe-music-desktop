@@ -67,21 +67,26 @@
         <h2 id="webdav_conflict_title">{{ $t('setting__sync_webdav_conflict_title') }}</h2>
         <div :class="$style.conflictBody">
           <p v-if="conflictNotice" role="status">{{ conflictNotice }}</p>
-          <fieldset v-for="section in conflictSections" :key="section" :class="$style.conflictGroup" :disabled="webdav.busy">
-            <legend>{{ $t('setting__sync_webdav_item_' + section) }}</legend>
+          <fieldset v-for="group in conflictGroups" :key="group[0]" :class="$style.conflictGroup" :disabled="webdav.busy">
+            <legend>{{ group.map(section => $t('setting__sync_webdav_item_' + section)).join(' / ') }}</legend>
             <div :class="$style.conflictSides">
-              <label v-for="side in conflictSides" :key="side" :class="[$style.conflictSide, { [$style.chosen]: choices[section] === side }]">
+              <label v-for="side in conflictSides" :key="side" :class="[$style.conflictSide, { [$style.chosen]: choices[group[0]] === side }]">
                 <span :class="$style.conflictSideTitle">
-                  <input v-model="choices[section]" :name="'webdav-conflict-' + section" type="radio" :value="side" :disabled="side === 'remote' && preview?.conflictSnapshot?.items[section]?.remoteMissing" />
+                  <input type="radio" :name="'webdav-conflict-' + group[0]" :value="side" :checked="choices[group[0]] === side" :disabled="side === 'remote' && group.some(section => preview?.conflictSnapshot?.items[section]?.remoteMissing)" @change="chooseConflict(group, side)" />
                   {{ $t('setting__sync_webdav_conflict_' + side) }}
                 </span>
-                <span v-if="side === 'remote' && preview?.conflictSnapshot?.items[section]?.remoteMissing">{{ $t('setting__sync_webdav_conflict_missing') }}</span>
-                <ul v-else-if="preview?.conflictDetails?.[section]?.[side]?.length">
-                  <li v-for="(summary, index) in preview?.conflictDetails?.[section]?.[side]" :key="index">{{ section === 'settings' ? settingSummary(summary) : summary }}</li>
-                </ul>
+                <span v-if="side === 'remote' && group.some(section => preview?.conflictSnapshot?.items[section]?.remoteMissing)">{{ $t('setting__sync_webdav_conflict_missing') }}</span>
+                <template v-else>
+                  <template v-for="section in group" :key="section">
+                    <span v-if="group.length > 1">{{ $t('setting__sync_webdav_item_' + section) }}</span>
+                    <ul v-if="preview?.conflictDetails?.[section]?.[side]?.length">
+                      <li v-for="(summary, index) in preview?.conflictDetails?.[section]?.[side]" :key="index">{{ section === 'settings' ? settingSummary(summary) : summary }}</li>
+                    </ul>
+                  </template>
+                </template>
               </label>
             </div>
-            <SyncDiffPanel v-if="section === 'playlists'" :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="false" />
+            <SyncDiffPanel v-if="group[0] === 'playlists'" :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="preview?.diff?.changes.some(change => change.detailKind === 'order') === true" />
           </fieldset>
         </div>
         <div :class="$style.conflictActions">
@@ -181,6 +186,16 @@ const preview = shallowRef<LX.WebDAV.Result>()
 const choices = ref<Partial<Record<LX.WebDAV.Section, typeof conflictSides[number]>>>({})
 const conflictNotice = ref('')
 const conflictSections = computed(() => sections.filter(section => preview.value?.conflictSnapshot?.items[section] && preview.value.conflictDetails?.[section]))
+const conflictGroups = computed(() => {
+  const items = conflictSections.value
+  if (!preview.value?.conflictSnapshot?.coupledDownloads || !items.includes('downloadHistory') || !items.includes('downloadTasks')) return items.map(section => [section])
+  return items.filter(section => section !== 'downloadTasks').map(section => section === 'downloadHistory'
+    ? [section, 'downloadTasks' as const]
+    : [section])
+})
+const chooseConflict = (group: LX.WebDAV.Section[], side: typeof conflictSides[number]) => {
+  for (const section of group) choices.value[section] = side
+}
 const choiceCount = computed(() => Object.values(choices.value).filter(Boolean).length)
 const focusConflictDialog = () => { conflictDialog.value?.focus() }
 const closeConflicts = () => {

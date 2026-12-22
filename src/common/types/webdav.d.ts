@@ -3,7 +3,7 @@ declare namespace LX {
     type Section = 'playlists' | 'downloadHistory' | 'downloadTasks' | 'settings' | 'dislike'
     type Operation = 'test' | 'sync' | 'upload' | 'download' | 'inspect' | 'resolve'
     interface ConflictVersion { local: string, remote: string, remoteMissing: boolean }
-    interface ConflictSnapshot { identity: string, items: Partial<Record<Section, ConflictVersion>> }
+    interface ConflictSnapshot { identity: string, coupledDownloads?: boolean, items: Partial<Record<Section, ConflictVersion>> }
     interface Resolution { selection: Partial<Record<Section, 'local' | 'remote'>>, expected: ConflictSnapshot }
     type Request = Exclude<Operation, 'resolve'> |
     { operation: 'sync', skipDownloadRestore: true } |

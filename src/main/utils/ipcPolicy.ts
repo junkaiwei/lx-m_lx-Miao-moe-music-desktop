@@ -88,7 +88,7 @@ const webdavDigest: Check = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(
 const webdavVersion = shape({ local: webdavDigest, remote: webdavDigest, remoteMissing: bool })
 const webdavResolution = shape({
   selection: webdavSectionMap(oneOf('local', 'remote')),
-  expected: shape({ identity: webdavDigest, items: webdavSectionMap(webdavVersion) }),
+  expected: shape({ identity: webdavDigest, items: webdavSectionMap(webdavVersion), coupledDownloads: optional(bool) }),
 })
 add('winMain_', 'webdav_action', v => oneOf('test', 'upload', 'download', 'sync', 'inspect')(v) ||
   shape({ operation: oneOf('sync'), skipDownloadRestore: oneOf(true) })(v) ||

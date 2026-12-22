@@ -16,6 +16,11 @@ export const playlistDiff = (before: LX.Sync.List.ListData, after: LX.Sync.List.
     if (list.name !== next.name) add({ kind: 'renamed', scope: SYNC_DIFF_PLAYLIST_SCOPE, scopeKind: 'playlist', before: list.name, after: next.name })
     const oldSongs = new Map(list.list.map(song => [song.id, song]))
     const newSongs = new Map(next.list.map(song => [song.id, song]))
+    const oldOrder = [...oldSongs.keys()].filter(key => newSongs.has(key))
+    const newOrder = [...newSongs.keys()].filter(key => oldSongs.has(key))
+    if (oldOrder.some((key, index) => key !== newOrder[index])) {
+      add({ kind: 'changed', scope: next.name, detailKind: 'order', before: SYNC_DIFF_SONG_ORDER, after: SYNC_DIFF_ORDER_CHANGED })
+    }
     for (const [key, song] of oldSongs) if (!newSongs.has(key)) add({ kind: 'removed', scope: list.name, before: `${song.name} · ${song.singer}`, after: '' })
     for (const [key, song] of newSongs) if (!oldSongs.has(key)) add({ kind: 'added', scope: next.name, before: '', after: `${song.name} · ${song.singer}` })
   }
