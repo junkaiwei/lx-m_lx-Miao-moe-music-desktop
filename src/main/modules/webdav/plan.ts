@@ -1,9 +1,8 @@
 import { hash, isEmpty } from './data'
-import { WebDAVError } from './errors'
 
 export type Baseline = Partial<Record<LX.WebDAV.Section, { local: string, remote: string }>>
 
-export const planSync = (operation: Exclude<LX.WebDAV.Operation, 'test'>, local: LX.WebDAV.Data, remote: LX.WebDAV.Data, baseline: Baseline, sections: LX.WebDAV.Section[], hashes?: Baseline) => {
+export const planSync = (operation: 'sync' | 'upload' | 'download', local: LX.WebDAV.Data, remote: LX.WebDAV.Data, baseline: Baseline, sections: LX.WebDAV.Section[], hashes?: Baseline) => {
   const upload: LX.WebDAV.Section[] = []
   const download: LX.WebDAV.Section[] = []
   const conflicts: LX.WebDAV.Section[] = []
@@ -33,8 +32,5 @@ export const planSync = (operation: Exclude<LX.WebDAV.Operation, 'test'>, local:
       }
     }
   }
-  // Resolve every selected section before performing any writes.
-  if (missing.length) throw new WebDAVError('missing_sections', missing)
-  if (conflicts.length) throw new WebDAVError('conflict', conflicts)
-  return { upload, download }
+  return { upload, download, conflicts, missing }
 }

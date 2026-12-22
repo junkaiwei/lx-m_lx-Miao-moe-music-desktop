@@ -82,7 +82,17 @@ add('winMain_', 'import_user_api', v => typeof v === 'string' && v.length <= 2 *
 add('winMain_', 'cookie_login cookie_login_embedded cookie_login_embedded_cancel', oneOf('wy', 'tx', 'kg', 'kw', 'mg'))
 add('winMain_', 'webdav_read_source_backup qq_login_status', empty)
 checks.set('winMain_qq_login_auth_failed', shape({ version: v => Number.isSafeInteger(v) && (v as number) >= 0, cookieTag: v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v) }))
-add('winMain_', 'webdav_action', oneOf('test', 'upload', 'download', 'sync'))
+const webdavSections = oneOf('playlists', 'downloadHistory', 'downloadTasks', 'settings', 'dislike')
+const webdavSectionMap = (check: Check): Check => v => obj(v) && Object.entries(v).every(([key, value]) => webdavSections(key) && check(value))
+const webdavDigest: Check = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
+const webdavVersion = shape({ local: webdavDigest, remote: webdavDigest, remoteMissing: bool })
+const webdavResolution = shape({
+  selection: webdavSectionMap(oneOf('local', 'remote')),
+  expected: shape({ identity: webdavDigest, items: webdavSectionMap(webdavVersion), coupledDownloads: optional(bool) }),
+})
+add('winMain_', 'webdav_action', v => oneOf('test', 'upload', 'download', 'sync', 'inspect')(v) ||
+  shape({ operation: oneOf('sync'), skipDownloadRestore: oneOf(true) })(v) ||
+  shape({ operation: oneOf('resolve'), resolution: webdavResolution, skipDownloadRestore: optional(bool) })(v))
 add('winMain_', 'set_user_api', str)
 add('backup_', 'preview discard', str)
 checks.set('winMain_save_data', shape({ path: str }))

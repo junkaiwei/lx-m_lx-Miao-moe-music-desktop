@@ -5,39 +5,75 @@ import { withDownloadListSync } from './download/action'
 import { errorForTransport } from '@common/utils/errorMessage'
 import { beginSync, finishSync } from './syncStatus'
 
-export const webdav = reactive<{ busy: boolean, operation: LX.WebDAV.Operation | null, result: LX.WebDAV.Result | null }>({
+export const webdav = reactive<{
+  busy: boolean
+  operation: LX.WebDAV.Operation | null
+  result: LX.WebDAV.Result | null
+  pending: LX.WebDAV.ConflictSnapshot | null
+}>({
   busy: false,
   operation: null,
   result: null,
+  pending: null,
 })
+
+const updatePending = (result: LX.WebDAV.Result) => {
+  if (result.conflictSnapshot) {
+    webdav.pending = Object.keys(result.conflictSnapshot.items).length ? result.conflictSnapshot : null
+  } else if (result.success && result.operation !== 'test') {
+    webdav.pending = null
+  }
+}
 
 export const initWebDAVStatus = async() => {
   const result = await getWebDAVLastResult()
-  if (!webdav.busy && !webdav.result) webdav.result = result
+  if (!result || webdav.busy || webdav.result) return
+  webdav.result = result
+  updatePending(result)
 }
 
-export const runWebDAVAction = async(operation: LX.WebDAV.Operation) => {
+export const runWebDAVAction = async(operation: LX.WebDAV.Operation, resolution?: Parameters<typeof runWebDAV>[1]) => {
   if (webdav.busy) return
   webdav.busy = true
   webdav.operation = operation
   const key = operation === 'test' ? 'webdav:test' : 'webdav'
-  beginSync(key, operation === 'test' ? 'WebDAV 连接测试' : 'WebDAV')
+  if (operation !== 'inspect') beginSync(key, operation === 'test' ? 'WebDAV 连接测试' : 'WebDAV')
+  let result: LX.WebDAV.Result
   try {
-    const applyDownloads = (operation == 'sync' || operation == 'download') && (appSetting['sync.webdav.downloadHistory'] || appSetting['sync.webdav.downloadTasks'])
-    webdav.result = await (applyDownloads ? withDownloadListSync(async() => runWebDAV(operation)) : runWebDAV(operation))
+    const applyDownloads = ((operation === 'sync' || operation === 'download') &&
+      (appSetting['sync.webdav.downloadHistory'] || appSetting['sync.webdav.downloadTasks'])) ||
+      (operation === 'resolve' && (resolution?.selection.downloadHistory === 'remote' || resolution?.selection.downloadTasks === 'remote'))
+    if (!applyDownloads) result = await runWebDAV(operation, resolution)
+    else {
+      let sent = false
+      try {
+        result = await withDownloadListSync(async() => {
+          sent = true
+          return runWebDAV(operation, resolution)
+        })
+      } catch (error) {
+        if (sent || operation === 'download' || !(error instanceof Error) || error.message !== 'downloads_running') throw error
+        result = await runWebDAV(operation, resolution, true)
+      }
+    }
   } catch (error) {
-    webdav.result = {
+    result = {
       success: false,
       operation,
       time: Date.now(),
       uploaded: [],
       downloaded: [],
-      error: error instanceof Error && error.message == 'downloads_running' ? 'downloads_running' : 'local_error',
+      error: error instanceof Error && error.message === 'downloads_running' ? 'downloads_running' : 'local_error',
       diagnostic: errorForTransport(error).message,
     }
   } finally {
     webdav.busy = false
     webdav.operation = null
-    if (webdav.result) finishSync(key, webdav.result.success ? undefined : { code: `WEBDAV_${webdav.result.error?.toUpperCase()}`, message: webdav.result.diagnostic ?? window.i18n.t(`setting__sync_webdav_error_${webdav.result.error ?? 'local_error'}`) }, operation === 'test' ? undefined : webdav.result.lastSuccess)
   }
+  updatePending(result)
+  if (operation !== 'inspect') {
+    webdav.result = result
+    finishSync(key, result.success ? undefined : { code: `WEBDAV_${result.error?.toUpperCase()}`, message: result.diagnostic ?? window.i18n.t(`setting__sync_webdav_error_${result.error ?? 'local_error'}`) }, operation === 'test' ? undefined : result.lastSuccess)
+  }
+  return result
 }
