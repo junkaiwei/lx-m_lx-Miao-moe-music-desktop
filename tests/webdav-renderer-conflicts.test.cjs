@@ -90,3 +90,96 @@ test('download wrapper failure after dispatch never resends sync', async t => {
   assert.equal((await f.runWebDAVAction('sync')).error, 'downloads_running')
   assert.deepEqual(f.calls, [['sync', undefined]])
 })
+
+test('playlist choices submit as one group while unrelated settings can submit first', async t => {
+  const f = fixture(t)
+  const first = 'c'.repeat(64)
+  const second = 'd'.repeat(64)
+  const expected = {
+    ...example,
+    items: {
+      playlists: { ...example.items.playlists, target: 'target', base: 'base' },
+      settings: { local: 'settings-local', remote: 'settings-remote', remoteMissing: false },
+    },
+  }
+  const playlistConflicts = [
+    { id: first, kind: 'name', title: 'Night Drive', local: 'Night Drive', remote: 'Morning Walk' },
+    { id: second, kind: 'order', title: 'Favorites', local: 'B, A', remote: 'A, B' },
+  ]
+  f.replies.push({ success: true, conflictSnapshot: expected, playlistConflicts })
+  const preview = await f.runWebDAVAction('inspect')
+  assert.equal(f.buildWebDAVResolution(preview, {}, {}), undefined)
+  assert.equal(f.buildWebDAVResolution(preview, { playlists: 'local' }, { [first]: 'remote' }), undefined)
+  assert.deepEqual(f.buildWebDAVResolution(preview, { settings: 'remote' }, { [first]: 'remote' }), {
+    expected, selection: { settings: 'remote' },
+  })
+  const ready = f.buildWebDAVResolution(preview, { settings: 'remote' }, { [first]: 'remote', [second]: 'local', stale: 'remote' })
+  assert.deepEqual(ready, { expected, selection: { settings: 'remote' }, playlistChoices: { [first]: 'remote', [second]: 'local' } })
+  f.replies.push({ success: true })
+  await f.runWebDAVAction('resolve', ready)
+  assert.deepEqual(f.calls.at(-1), ['resolve', ready])
+  assert.equal(f.webdav.pending, null)
+})
+
+test('a previously unchosen reactive playlist row updates whether the whole group can submit', t => {
+  const f = fixture(t)
+  const { computed, reactive } = require('vue')
+  const id = 'a'.repeat(64)
+  const choices = reactive({})
+  const preview = { conflictSnapshot: example, playlistConflicts: [{ id }] }
+  const submission = computed(() => f.buildWebDAVResolution(preview, {}, choices))
+  assert.equal(submission.value, undefined)
+  choices[id] = 'local'
+  assert.deepEqual(submission.value?.playlistChoices, { [id]: 'local' })
+  delete choices[id]
+  assert.equal(submission.value, undefined)
+})
+
+test('a whole playlist choice still works when the preview has no common snapshot', t => {
+  const f = fixture(t)
+  assert.deepEqual(f.buildWebDAVResolution({ conflictSnapshot: example }, { playlists: 'local' }, {}), {
+    expected: example, selection: { playlists: 'local' },
+  })
+})
+
+test('granular playlist choices are checked by the main IPC policy', () => {
+  const policy = loadTypescript({ path: require('node:path'), os: require('node:os'), crypto: require('node:crypto'), 'electron-log/node': { hooks: [], error() {} } })('src/main/utils/ipcPolicy.ts')
+  const url = 'file:///window/main.html'
+  const sender = { mainFrame: { url }, once() {}, isDestroyed: () => false }
+  const event = { sender, senderFrame: sender.mainFrame }
+  policy.registerIpcWindow(sender, 'main', url)
+  const digest = 'a'.repeat(64)
+  const id = 'b'.repeat(64)
+  const expected = {
+    identity: digest,
+    items: { playlists: { local: digest, remote: digest, target: digest, base: digest, remoteMissing: false } },
+  }
+  const send = resolution => policy.assertIpcRequest(event, 'winMain_webdav_action', { operation: 'resolve', resolution })
+  assert.doesNotThrow(() => send({ expected, selection: {}, playlistChoices: { [id]: 'remote' } }))
+  assert.doesNotThrow(() => send({ expected, selection: { playlists: 'local' } }))
+  for (const resolution of [
+    { expected, selection: {}, playlistChoices: {} },
+    { expected, selection: {}, playlistChoices: { bad_id: 'remote' } },
+    { expected, selection: {}, playlistChoices: { [id]: 'both' } },
+    { expected, selection: { playlists: 'local' }, playlistChoices: { [id]: 'remote' } },
+    { expected: { ...expected, items: {} }, selection: {}, playlistChoices: { [id]: 'local' } },
+  ]) assert.throws(() => send(resolution), { code: 'IPC_ARGUMENT_INVALID' })
+})
+
+test('WebDAV dialog compiles with the fine-grained choices and independent application controls', () => {
+  const fs = require('node:fs')
+  const { parse, compileScript, compileTemplate } = require('@vue/compiler-sfc')
+  const filename = 'src/renderer/views/Setting/components/SettingSync/SyncWebDAV.vue'
+  const parsed = parse(fs.readFileSync(filename, 'utf8'), { filename })
+  assert.deepEqual(parsed.errors, [])
+  const script = compileScript(parsed.descriptor, { id: 'webdav-conflict-ui' })
+  const template = compileTemplate({
+    source: parsed.descriptor.template.content,
+    filename,
+    id: 'webdav-conflict-ui',
+    compilerOptions: { bindingMetadata: script.bindings },
+  })
+  assert.deepEqual(template.errors, [])
+  assert.match(template.code, /setting__sync_webdav_playlist_remaining/)
+  assert.match(template.code, /setting__sync_webdav_conflict_apply_scope/)
+})

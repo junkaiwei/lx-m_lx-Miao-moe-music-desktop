@@ -67,13 +67,22 @@ const validPlaylists = (value: unknown): value is LX.Sync.List.ListData => {
 
 // Mobile clients omit optional playlist metadata; SQLite restores missing columns as null.
 // Compare the same representation so a restart does not look like a playlist edit.
+const normalizeTracks = (list: LX.Music.MusicInfo[]): LX.Music.MusicInfo[] =>
+  list.map(({ id, name, singer, source, interval, meta }) => {
+    const track = { id, name, singer, source, interval, meta }
+    return track as LX.Music.MusicInfo
+  })
+
 export const normalizePlaylists = (playlists: LX.Sync.List.ListData): LX.Sync.List.ListData => ({
-  ...playlists,
+  defaultList: normalizeTracks(playlists.defaultList),
+  loveList: normalizeTracks(playlists.loveList),
   userList: playlists.userList.map(list => ({
-    ...list,
+    id: list.id,
+    name: list.name,
     locationUpdateTime: list.locationUpdateTime ?? null,
     source: list.source ?? undefined,
     sourceListId: list.sourceListId ?? undefined,
+    list: normalizeTracks(list.list),
   })),
 })
 

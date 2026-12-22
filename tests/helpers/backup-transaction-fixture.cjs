@@ -56,11 +56,22 @@ async function run(mode) {
       if (mode === 'webdav-file-failure') failAt = 'sound_effect.json'
       if (mode === 'webdav-db-failure') db.exec("CREATE TRIGGER fail_dislike BEFORE INSERT ON dislike_list BEGIN SELECT RAISE(ABORT, 'injected database error'); END")
       if (mode === 'webdav-revision') load('src/main/worker/dbService/syncRevision.ts').bumpSyncRevision(['playlists'])
-      const restore = backup.webdavRestore(root, incoming, files, sections, captured.revision)
+      const { hash } = load('src/main/modules/webdav/data.ts')
+      const { buildPlaylistBase } = load('src/main/modules/webdav/playlistMerge.ts')
+      const applied = { id: 'pending-playlists', base: buildPlaylistBase(incoming.playlists, 'local', 'remote', hash) }
+      const restore = backup.webdavRestore(root, incoming, files, sections, captured.revision, { ...applied, target: 'fixture-destination' })
       const success = mode === 'webdav-success' || mode === 'webdav-private'
       if (success) await restore
       else await assert.rejects(restore, mode === 'webdav-revision' ? /local_changed/ : /injected/)
       assert.equal(list.getListMusics('default')[0].id, success ? 'wy_after' : 'wy_before')
+      assert.deepEqual(backup.webdavRead(sections, 'fixture-destination').appliedPlaylistWrite, success ? applied : undefined)
+      assert.equal(backup.webdavRead(sections, 'other-destination').appliedPlaylistWrite, undefined)
+      if (success) {
+        const next = { ...applied, id: 'next-playlist-write' }
+        const revision = backup.webdavRead(sections).revision
+        await backup.webdavRestore(root, incoming, [], sections, revision, { ...next, target: 'fixture-destination' })
+        assert.deepEqual(backup.webdavRead(sections, 'fixture-destination').appliedPlaylistWrite, next)
+      }
       if (mode === 'webdav-private') {
         assert.deepEqual(list.getAllUserList().map(item => item.id), [privateList.id])
         assert.equal(list.getListMusics(privateList.id)[0].id, 'wy_private')

@@ -66,9 +66,30 @@
       <form ref="conflictDialog" :class="$style.conflictDialog" role="dialog" aria-modal="true" aria-labelledby="webdav_conflict_title" tabindex="-1" @keydown.esc.prevent.stop="closeConflicts" @submit.prevent="resolveConflicts">
         <h2 id="webdav_conflict_title">{{ $t('setting__sync_webdav_conflict_title') }}</h2>
         <div :class="$style.conflictBody">
-          <p v-if="conflictNotice" role="status">{{ conflictNotice }}</p>
+          <p v-if="conflictNotice" :class="$style.conflictNotice" role="status">{{ conflictNotice }}</p>
+          <section v-if="playlistConflicts.length" :class="$style.conflictGroup" aria-labelledby="webdav_playlist_conflicts">
+            <h3 id="webdav_playlist_conflicts">{{ $t('setting__sync_webdav_item_playlists') }}</h3>
+            <p>{{ $t('setting__sync_webdav_playlist_conflict_hint') }}</p>
+            <p v-if="playlistRemaining" aria-live="polite">{{ $t('setting__sync_webdav_playlist_remaining', { count: playlistRemaining }) }}</p>
+            <p v-if="preview?.playlistMergeSummary">{{ $t('setting__sync_webdav_playlist_auto_summary', preview.playlistMergeSummary) }}</p>
+            <SyncDiffPanel :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="false" />
+            <fieldset v-for="(conflict, index) in playlistConflicts" :key="conflict.id" :class="$style.conflictGroup" :disabled="webdav.busy">
+              <legend>{{ conflict.title }} · {{ $t('setting__sync_webdav_playlist_kind_' + conflict.kind) }}</legend>
+              <div :class="$style.conflictSides">
+                <label v-for="side in conflictSides" :key="side" :class="[$style.conflictSide, { [$style.chosen]: playlistChoices[conflict.id] === side }]">
+                  <span :class="$style.conflictSideTitle">
+                    <input type="radio" :name="'webdav-playlist-conflict-' + index" :checked="playlistChoices[conflict.id] === side" @change="playlistChoices[conflict.id] = side" />
+                    {{ $t('setting__sync_webdav_conflict_' + side) }}
+                  </span>
+                  <span :class="$style.playlistChoiceDetail">{{ conflict[side] }}</span>
+                </label>
+              </div>
+              <p v-if="conflict.kind === 'order'">{{ $t('setting__sync_webdav_playlist_order_hint') }}</p>
+            </fieldset>
+          </section>
           <fieldset v-for="group in conflictGroups" :key="group[0]" :class="$style.conflictGroup" :disabled="webdav.busy">
             <legend>{{ group.map(section => $t('setting__sync_webdav_item_' + section)).join(' / ') }}</legend>
+            <p v-if="group[0] === 'playlists' && !preview?.conflictSnapshot?.items.playlists?.remoteMissing">{{ $t('setting__sync_webdav_playlist_no_base') }}</p>
             <div :class="$style.conflictSides">
               <label v-for="side in conflictSides" :key="side" :class="[$style.conflictSide, { [$style.chosen]: choices[group[0]] === side }]">
                 <span :class="$style.conflictSideTitle">
@@ -90,6 +111,7 @@
           </fieldset>
         </div>
         <div :class="$style.conflictActions">
+          <span v-if="chosenSections.length" :class="$style.resolutionScope">{{ $t('setting__sync_webdav_conflict_apply_scope', { items: sectionNames(chosenSections) }) }}</span>
           <base-btn type="button" :disabled="webdav.busy" @click="closeConflicts">{{ $t('setting__sync_webdav_conflict_later') }}</base-btn>
           <base-btn type="submit" :disabled="webdav.busy || !choiceCount">{{ $t('setting__sync_webdav_conflict_apply', { count: choiceCount }) }}</base-btn>
         </div>
@@ -103,7 +125,7 @@ import { formatError, getErrorInfo } from '@common/utils/errorMessage'
 import { computed, reactive, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 import { readWebDAVSourceBackup, updateSetting } from '@renderer/utils/ipc'
-import { webdav, runWebDAVAction } from '@renderer/store/webdav'
+import { webdav, runWebDAVAction, buildWebDAVResolution } from '@renderer/store/webdav'
 import { useI18n } from '@renderer/plugins/i18n'
 import { dialog } from '@renderer/plugins/Dialog'
 import { importWebDAVSourceBackup } from '@renderer/core/customSourceImport'
@@ -136,10 +158,16 @@ const canSync = computed(() => appSetting['sync.webdav.enable'] && selected.valu
 const sectionNames = (items: readonly LX.WebDAV.Section[]) => items.map(section => t(`setting__sync_webdav_item_${section}`)).join(t('sync_diff__list_separator'))
 
 const describeError = (result: LX.WebDAV.Result) => {
+  if ((result.error === 'local_changed' || result.error === 'remote_changed') && result.sections?.length === 1 && result.sections[0] === 'playlists') {
+    return t('setting__sync_webdav_playlist_changed')
+  }
   const message = t(`setting__sync_webdav_error_${result.error ?? 'local_error'}`)
   if (result.diagnostic) return formatError(result.diagnostic, message, 'WEBDAV_LOCAL_ERROR')
   return formatError({ code: result.statusCode ? `HTTP_${result.statusCode}` : `WEBDAV_${(result.error ?? 'local_error').toUpperCase()}`, message }, result.sections?.length ? sectionNames(result.sections) : '')
 }
+const describeFailures = (result: LX.WebDAV.Result) => result.failures?.length ? result.failures.map(({ sections, error }) => describeError({
+  ...result, sections, error, diagnostic: undefined, statusCode: undefined,
+})).join('\n') : undefined
 const pendingCount = computed(() => Object.keys(webdav.pending?.items ?? {}).length)
 const statusText = computed(() => {
   if (webdav.busy) return t('setting__sync_webdav_working')
@@ -147,20 +175,24 @@ const statusText = computed(() => {
   if (!result) return t('setting__sync_webdav_idle')
   if (result.operation === 'test' && result.success) return t('setting__sync_webdav_test_success')
   const count = Object.keys(result.conflictSnapshot?.items ?? {}).length
-  const totals = { uploaded: result.uploaded.length, downloaded: result.downloaded.length, count }
-  const failures = result.failures?.length ? result.failures.map(({ sections, error }) => describeError({
-    ...result, sections, error, diagnostic: undefined, statusCode: undefined,
-  })).join('\n') : undefined
-  if (count || (!result.success && (totals.uploaded || totals.downloaded))) {
+  const merged = result.playlistsMerged === true
+  const totals = {
+    uploaded: result.uploaded.filter(section => !merged || section !== 'playlists').length,
+    downloaded: result.downloaded.filter(section => !merged || section !== 'playlists').length,
+    count,
+  }
+  const withMerged = (message: string) => [merged ? t('setting__sync_webdav_playlist_merged') : '', message].filter(Boolean).join('\n')
+  const failures = describeFailures(result)
+  if (count || (!result.success && (merged || totals.uploaded || totals.downloaded))) {
     const summary = count
       ? t('setting__sync_webdav_conflict_summary', totals)
       : t('setting__sync_webdav_partial_summary', totals)
     const error = failures ?? (!result.success && result.error !== 'conflict' ? describeError(result) : '')
-    return error ? summary + '\n' + error : summary
+    return withMerged(error ? summary + '\n' + error : summary)
   }
   if (!result.success) return failures ?? describeError(result)
-  if (!totals.uploaded && !totals.downloaded) return t('setting__sync_webdav_up_to_date')
-  return t('setting__sync_webdav_success', totals)
+  if (!totals.uploaded && !totals.downloaded) return merged ? withMerged('') : t('setting__sync_webdav_up_to_date')
+  return withMerged(t('setting__sync_webdav_success', totals))
 })
 
 const settingLabels = {
@@ -183,9 +215,13 @@ const conflictSides = ['local', 'remote'] as const
 const conflictOpen = ref(false)
 const conflictDialog = ref<HTMLFormElement>()
 const preview = shallowRef<LX.WebDAV.Result>()
-const choices = ref<Partial<Record<LX.WebDAV.Section, typeof conflictSides[number]>>>({})
+const choices = ref<LX.WebDAV.Resolution['selection']>({})
+const playlistChoices = ref<Partial<Record<string, LX.WebDAV.ConflictSide>>>({})
 const conflictNotice = ref('')
-const conflictSections = computed(() => sections.filter(section => preview.value?.conflictSnapshot?.items[section] && preview.value.conflictDetails?.[section]))
+const playlistConflicts = computed(() => preview.value?.conflictSnapshot?.items.playlists ? preview.value.playlistConflicts ?? [] : [])
+const playlistRemaining = computed(() => playlistConflicts.value.filter(({ id }) => playlistChoices.value[id] === undefined).length)
+const conflictSections = computed(() => sections.filter(section => (section !== 'playlists' || !playlistConflicts.value.length) &&
+  preview.value?.conflictSnapshot?.items[section] && preview.value.conflictDetails?.[section]))
 const conflictGroups = computed(() => {
   const items = conflictSections.value
   if (!preview.value?.conflictSnapshot?.coupledDownloads || !items.includes('downloadHistory') || !items.includes('downloadTasks')) return items.map(section => [section])
@@ -196,20 +232,25 @@ const conflictGroups = computed(() => {
 const chooseConflict = (group: LX.WebDAV.Section[], side: typeof conflictSides[number]) => {
   for (const section of group) choices.value[section] = side
 }
-const choiceCount = computed(() => Object.values(choices.value).filter(Boolean).length)
+const submission = computed(() => buildWebDAVResolution(preview.value, choices.value, playlistChoices.value))
+const chosenSections = computed(() => sections.filter(section => submission.value?.selection[section] !== undefined ||
+  (section === 'playlists' && submission.value?.playlistChoices !== undefined)))
+const choiceCount = computed(() => chosenSections.value.length)
 const focusConflictDialog = () => { conflictDialog.value?.focus() }
 const closeConflicts = () => {
   if (webdav.busy) return
   conflictOpen.value = false
   preview.value = undefined
   choices.value = {}
+  playlistChoices.value = {}
   conflictNotice.value = ''
 }
 const showConflicts = (result: LX.WebDAV.Result) => {
   preview.value = !result.success && result.error !== 'conflict' && !result.conflictDetails ? undefined : result
   choices.value = {}
+  playlistChoices.value = {}
   conflictOpen.value = true
-  conflictNotice.value = result.success || result.error === 'conflict' ? '' : describeError(result)
+  conflictNotice.value = result.success || result.error === 'conflict' ? '' : (describeFailures(result) ?? describeError(result))
 }
 const inspectConflicts = async() => {
   if (disabled.value || dirty.value || !canSync.value) return
@@ -218,9 +259,8 @@ const inspectConflicts = async() => {
   if (Object.keys(result.conflictSnapshot?.items ?? {}).length || !result.success) showConflicts(result)
 }
 const resolveConflicts = async() => {
-  const expected = preview.value?.conflictSnapshot
-  if (webdav.busy || !expected || !choiceCount.value) return
-  const result = await runWebDAVAction('resolve', { expected, selection: { ...choices.value } })
+  if (webdav.busy || !submission.value) return
+  const result = await runWebDAVAction('resolve', submission.value)
   if (!result) return
   if (Object.keys(result.conflictSnapshot?.items ?? {}).length || !result.success) showConflicts(result)
   else closeConflicts()
@@ -370,6 +410,8 @@ const run = async(operation: 'test' | 'sync' | 'upload' | 'download') => {
   gap: 6px;
   font-weight: 600;
 }
+.conflictNotice, .playlistChoiceDetail { white-space: pre-line; }
+.resolutionScope { align-self: center; margin-right: auto; overflow-wrap: anywhere; }
 .conflictActions {
   flex: none;
   display: flex;
