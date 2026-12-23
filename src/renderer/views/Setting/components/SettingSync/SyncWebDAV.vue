@@ -71,7 +71,7 @@
             <h3 id="webdav_playlist_conflicts">{{ $t('setting__sync_webdav_item_playlists') }}</h3>
             <p>{{ $t('setting__sync_webdav_playlist_conflict_hint') }}</p>
             <p v-if="playlistRemaining" aria-live="polite">{{ $t('setting__sync_webdav_playlist_remaining', { count: playlistRemaining }) }}</p>
-            <p v-if="preview?.playlistMergeSummary">{{ $t('setting__sync_webdav_playlist_auto_summary', preview.playlistMergeSummary) }}</p>
+            <p v-if="playlistMergeSummaryText">{{ playlistMergeSummaryText }}</p>
             <SyncDiffPanel :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="false" />
             <fieldset v-for="(conflict, index) in playlistConflicts" :key="conflict.id" :class="$style.conflictGroup" :disabled="webdav.busy">
               <legend>{{ conflict.title }} · {{ $t('setting__sync_webdav_playlist_kind_' + conflict.kind) }}</legend>
@@ -215,6 +215,10 @@ const conflictSides = ['local', 'remote'] as const
 const conflictOpen = ref(false)
 const conflictDialog = ref<HTMLFormElement>()
 const preview = shallowRef<LX.WebDAV.Result>()
+const playlistMergeSummaryText = computed(() => {
+  const summary = preview.value?.playlistMergeSummary
+  return summary ? t('setting__sync_webdav_playlist_auto_summary', summary) : ''
+})
 const choices = ref<LX.WebDAV.Resolution['selection']>({})
 const playlistChoices = ref<Partial<Record<string, LX.WebDAV.ConflictSide>>>({})
 const conflictNotice = ref('')
