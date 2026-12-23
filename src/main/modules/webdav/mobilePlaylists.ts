@@ -21,14 +21,36 @@ export const parseMobilePlaylists = (content: string) => {
   return { file, playlists: normalizePlaylists(playlists), containsPrivate: file.data.userList.some(list => isPrivatePlaylistId(list?.id)) }
 }
 
+const restoreTrackExtensions = (current: LX.Music.MusicInfo[], previous?: LX.Music.MusicInfo[]) => {
+  const existing = new Map(previous?.map(track => [track.id, track]))
+  return current.map(track => ({ ...existing.get(track.id), ...track }))
+}
+
 export const buildMobilePlaylists = (previous: MobilePlaylistFile | undefined, playlists: LX.Sync.List.ListData): MobilePlaylistFile => {
   const data = sharedPlaylistData(playlists)
   validateData({ playlists: data }, ['playlists'])
   if (previous?.lastModified === Number.MAX_SAFE_INTEGER) throw new WebDAVError('invalid_data', ['playlists'])
+  const existing = new Map(previous?.data.userList.map(list => [list.id, list]))
+  const userList = data.userList.map(list => {
+    const prior = existing.get(list.id)
+    return {
+      ...prior,
+      ...list,
+      source: list.source,
+      sourceListId: list.sourceListId,
+      list: restoreTrackExtensions(list.list, prior?.list),
+    }
+  })
   return {
     ...previous,
     version: '2',
     lastModified: Math.max(Date.now(), (previous?.lastModified ?? 0) + 1),
-    data: { ...previous?.data, ...data, tempList: previous?.data.tempList ?? [] },
+    data: {
+      ...previous?.data,
+      defaultList: restoreTrackExtensions(data.defaultList, previous?.data.defaultList),
+      loveList: restoreTrackExtensions(data.loveList, previous?.data.loveList),
+      userList,
+      tempList: previous?.data.tempList ?? [],
+    },
   }
 }

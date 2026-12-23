@@ -17,6 +17,24 @@ export const webdav = reactive<{
   pending: null,
 })
 
+export const buildWebDAVResolution = (
+  preview: LX.WebDAV.Result | undefined,
+  choices: LX.WebDAV.Resolution['selection'],
+  playlistChoices: Partial<Record<string, LX.WebDAV.ConflictSide>>,
+): LX.WebDAV.Resolution | undefined => {
+  const expected = preview?.conflictSnapshot
+  if (!expected) return
+  const selection = { ...choices }
+  const conflicts = expected.items.playlists && preview.playlistConflicts
+  if (conflicts?.length) {
+    delete selection.playlists
+    if (conflicts.every(({ id }) => playlistChoices[id] === 'local' || playlistChoices[id] === 'remote')) {
+      return { expected, selection, playlistChoices: Object.fromEntries(conflicts.map(({ id }) => [id, playlistChoices[id]!])) }
+    }
+  }
+  if (Object.keys(selection).length) return { expected, selection }
+}
+
 const updatePending = (result: LX.WebDAV.Result) => {
   if (result.conflictSnapshot) {
     webdav.pending = Object.keys(result.conflictSnapshot.items).length ? result.conflictSnapshot : null

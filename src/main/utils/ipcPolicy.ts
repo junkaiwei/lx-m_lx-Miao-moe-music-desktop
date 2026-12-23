@@ -85,11 +85,15 @@ checks.set('winMain_qq_login_auth_failed', shape({ version: v => Number.isSafeIn
 const webdavSections = oneOf('playlists', 'downloadHistory', 'downloadTasks', 'settings', 'dislike')
 const webdavSectionMap = (check: Check): Check => v => obj(v) && Object.entries(v).every(([key, value]) => webdavSections(key) && check(value))
 const webdavDigest: Check = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
-const webdavVersion = shape({ local: webdavDigest, remote: webdavDigest, remoteMissing: bool })
-const webdavResolution = shape({
-  selection: webdavSectionMap(oneOf('local', 'remote')),
+const webdavVersion = shape({ local: webdavDigest, remote: webdavDigest, remoteMissing: bool, target: optional(webdavDigest), base: optional(webdavDigest) })
+const webdavDirection = oneOf('local', 'remote')
+const playlistChoices: Check = v => obj(v) && Object.entries(v).length > 0 &&
+  Object.entries(v).every(([id, side]) => webdavDigest(id) && webdavDirection(side))
+const webdavResolution: Check = v => shape({
+  selection: webdavSectionMap(webdavDirection),
   expected: shape({ identity: webdavDigest, items: webdavSectionMap(webdavVersion), coupledDownloads: optional(bool) }),
-})
+  playlistChoices: optional(playlistChoices),
+})(v) && (v.playlistChoices === undefined || (v.selection.playlists === undefined && !!v.expected.items.playlists))
 add('winMain_', 'webdav_action', v => oneOf('test', 'upload', 'download', 'sync', 'inspect')(v) ||
   shape({ operation: oneOf('sync'), skipDownloadRestore: oneOf(true) })(v) ||
   shape({ operation: oneOf('resolve'), resolution: webdavResolution, skipDownloadRestore: optional(bool) })(v))
