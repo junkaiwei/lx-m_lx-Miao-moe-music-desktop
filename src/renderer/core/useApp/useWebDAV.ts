@@ -18,12 +18,16 @@ export default () => {
     }, delay)
   }
   const unwatch = watch(() => Object.entries(appSetting).filter(([key]) => key.startsWith('sync.webdav.')).map(([, value]) => value), () => { schedule() })
+  const unwatchOperation = watch(() => webdav.operation, (operation, previous) => {
+    if (operation === null && (previous === 'sync' || previous === 'upload' || previous === 'download')) schedule(interval())
+  }, { flush: 'sync' })
   const handleOnline = () => { schedule() }
   window.addEventListener('online', handleOnline)
   onBeforeUnmount(() => {
     started = false
     schedule()
     unwatch()
+    unwatchOperation()
     window.removeEventListener('online', handleOnline)
   })
   return () => {

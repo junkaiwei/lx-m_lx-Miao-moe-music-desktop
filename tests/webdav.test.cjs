@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 const createLoader = require('./helpers/load-typescript.cjs')
 const { createDAV, playlists, task, song, snapshot } = require('./helpers/webdav-fixture.cjs')
 
@@ -12,17 +15,44 @@ const constants = {
 const defaults = createLoader(builtins)('src/common/defaultSetting.ts').default
 const sections = ['playlists', 'downloadHistory', 'downloadTasks', 'settings', 'dislike']
 
-async function fixture(t, selected = ['playlists']) {
+async function fixture(t, selected = ['playlists'], { disk = false } = {}) {
   const dav = await createDAV()
   t.after(() => dav.close())
   const stores = new Map()
   const storeWrites = []
+  const storeReads = []
+  const diskWrites = []
   const work = { songHashes: 0, wholePlaylistHashes: 0, revisionReads: 0 }
+  let actualStore
+  if (disk) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lxm-webdav-store-'))
+    const previousRoot = global.lxDataPath
+    global.lxDataPath = root
+    t.after(() => { global.lxDataPath = previousRoot; fs.rmSync(root, { recursive: true, force: true }) })
+    const { writeFileAtomic } = createLoader(builtins)('src/common/utils/atomicFile.ts')
+    const write = async(filename, data) => {
+      await writeFileAtomic(filename, data)
+      diskWrites.push({ name: path.basename(filename), bytes: Buffer.byteLength(data) })
+    }
+    actualStore = createLoader({
+      ...builtins,
+      electron: { dialog: {}, shell: {} },
+      '@common/utils': { log: { error() {} } },
+      '@common/utils/atomicFile': { writeFileAtomic: write },
+      './credentials': {
+        readProtectedConfig: (_filename, data) => data,
+        writeProtectedConfig: (filename, data) => write(filename, JSON.stringify(data)),
+      },
+    })('src/main/utils/store.ts').default
+  }
   const getStore = name => {
+    if (actualStore) return actualStore(name)
     if (!stores.has(name)) stores.set(name, {})
     return {
-      get: key => structuredClone(stores.get(name)[key]),
+      get: key => { storeReads.push([name, key]); return structuredClone(stores.get(name)[key]) },
+      has: key => Object.hasOwn(stores.get(name), key),
       set: (key, value) => { storeWrites.push([name, key]); stores.get(name)[key] = structuredClone(value) },
+      update: change => { storeWrites.push([name, 'batch']); stores.set(name, structuredClone(change(structuredClone(stores.get(name))))) },
       override: value => { stores.set(name, structuredClone(value)) },
       snapshot: () => structuredClone(stores.get(name)),
       acceptCommitted: value => stores.set(name, structuredClone(value)),
@@ -32,7 +62,7 @@ async function fixture(t, selected = ['playlists']) {
   const settings = { ...defaults, 'sync.webdav.enable': true }
   for (const key of Object.keys(dav.config)) settings['sync.webdav.' + key] = dav.config[key]
   for (const key of sections) settings['sync.webdav.' + key] = selected.includes(key)
-  getStore('config_v2').override({ setting: settings })
+  await getStore('config_v2').override({ setting: settings })
   const previousGlobal = global.lx
   global.lx = {
     appSetting: settings,
@@ -119,7 +149,7 @@ async function fixture(t, selected = ['playlists']) {
     },
   })
   return {
-    dav, local, settings, stores, storeWrites, work, load,
+    dav, local, settings, stores, storeWrites, storeReads, diskWrites, work, load,
     run: load('src/main/modules/webdav/index.ts').runWebDAV,
     restart: () => createLoader(overrides)('src/main/modules/webdav/index.ts'),
   }
@@ -623,8 +653,8 @@ test('cross-origin redirects never forward credentials and servers without valid
   assert(!f.dav.requests.some(req => req.method === 'PUT'))
 })
 
-test('invalid URL credentials, traversal and unsupported schemes are rejected before sending requests', async t => {
-  const f = await fixture(t)
+test('invalid URL credentials, traversal of selected directories and unsupported schemes are rejected before sending requests', async t => {
+  const f = await fixture(t, sections)
   for (const url of ['file:///tmp/data', 'http://user:pass@example.com/dav/', 'not a URL', 'https://example.com/dav/?query=x']) {
     f.settings['sync.webdav.url'] = url
     assert.equal((await f.run('test')).error, 'invalid_config')
@@ -662,9 +692,12 @@ test('F06/F11: conflict includes a bounded visual diff and keeps the last succes
   const result = await f.run('sync')
   assert.equal(result.error, 'conflict')
   assert.equal(result.lastSuccess, success.lastSuccess)
-  assert(result.diff.total > 0)
-  assert(result.diff.changes.some(change => change.kind === 'added' && change.after.includes('remote')))
-  assert(result.diff.changes.some(change => change.kind === 'removed'))
+  assert.equal(result.diff, undefined)
+  assert(result.conflictSnapshot.items.playlists)
+  const preview = await f.run('inspect')
+  assert(preview.diff.total > 0)
+  assert(preview.diff.changes.some(change => change.kind === 'added' && change.after.includes('remote')))
+  assert(preview.diff.changes.some(change => change.kind === 'removed'))
 })
 
 test('F02: Last-Modified is used when no ETag is supplied and changed remote content is read again', async t => {
@@ -1218,7 +1251,7 @@ test('a no-change playlist round performs no PUT, restore or repeated synchroniz
   assert.equal((await f.run('sync')).success, true)
   assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.playlistFile).map(req => req.method), ['GET'])
   assert.deepEqual(f.local.writes, [])
-  assert.deepEqual(f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult'), [])
+  assert.deepEqual(f.storeWrites.filter(([store, key]) => store === 'webdav'), [])
 })
 
 test('shared GET retries temporary failure once and never retries authentication rejection', async t => {
@@ -1455,7 +1488,7 @@ test('playlist work counts: unchanged rounds skip extra song fingerprints; merge
   Object.assign(f.work, { songHashes: 0, wholePlaylistHashes: 0, revisionReads: 0 })
   f.storeWrites.length = 0
   assert.equal((await f.run('sync')).success, true)
-  const unchanged = { ...f.work, recordWrites: f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult').length }
+  const unchanged = { ...f.work, recordWrites: f.storeWrites.filter(([store, key]) => store === 'webdav').length }
   t.diagnostic('unchanged=' + JSON.stringify(unchanged))
 
   f.local.playlists = playlists('base', 'A')
@@ -1466,10 +1499,10 @@ test('playlist work counts: unchanged rounds skip extra song fingerprints; merge
   assert.equal(result.success, true)
   assert.deepEqual(cloudPlaylistIds(f), ['base', 'B', 'A'])
   assert.deepEqual(playlistIds(f.local.playlists), ['base', 'B', 'A'])
-  const merged = { ...f.work, recordWrites: f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult').length }
+  const merged = { ...f.work, recordWrites: f.storeWrites.filter(([store, key]) => store === 'webdav').length }
   t.diagnostic('merged=' + JSON.stringify(merged))
   assert.equal(unchanged.songHashes, 0)
-  assert.equal(unchanged.wholePlaylistHashes, 2)
+  assert.equal(unchanged.wholePlaylistHashes, 1)
   assert.equal(unchanged.revisionReads, 0)
   assert.equal(unchanged.recordWrites, 0)
   assert(merged.songHashes <= 7, JSON.stringify(merged))
@@ -1496,7 +1529,7 @@ test('playlist work counts: confirmed unequal timestamps do not rehash the same 
     counts.push(f.work.songHashes)
     if (i > 0) {
       assert.equal(f.work.revisionReads, 0)
-      assert.deepEqual(f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult'), [])
+      assert.deepEqual(f.storeWrites.filter(([store, key]) => store === 'webdav'), [])
     }
   }
   t.diagnostic('song hashes across first, repeated, restarted sync=' + JSON.stringify(counts))
@@ -1591,4 +1624,184 @@ test('uncertain ordinary PUT holds old same-file downloads without blocking inde
     assert.equal(f.local.dislike, 'current-cloud')
     assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.settings['player.volume'], 0.5)
   })
+})
+
+
+test('actual Store: unchanged 10000-song sync writes only small separate status, not the playlist baseline', async t => {
+  const f = await fixture(t, ['playlists'], { disk: true })
+  f.local.playlists = playlists()
+  f.local.playlists.defaultList = Array.from({ length: 10000 }, (_, i) => song('large-' + i))
+  assert.equal((await f.run('sync')).success, true)
+  const first = [...f.diskWrites]
+  f.diskWrites.length = 0
+  f.dav.requests.length = 0
+  assert.equal((await f.run('sync')).success, true)
+  t.diagnostic('initial disk writes=' + JSON.stringify(first.map(({ name, bytes }) => [name, bytes])))
+  t.diagnostic('unchanged disk writes=' + JSON.stringify(f.diskWrites))
+  assert.deepEqual(f.diskWrites.map(x => x.name), ['webdav-status.json'])
+  assert(f.diskWrites[0].bytes < 512, JSON.stringify(f.diskWrites))
+  assert.equal(first.filter(x => x.name === 'webdav.json').length, 5)
+  assert.deepEqual(f.dav.requests.map(x => x.method), ['GET'])
+})
+
+test('legacy lastResult survives failed test and migrates once without rewriting baseline on later status updates', async t => {
+  const f = await fixture(t)
+  const old = { success: true, operation: 'sync', time: 123, lastSuccess: 123, uploaded: [], downloaded: [] }
+  f.stores.set('webdav', { lastResult: old })
+  const { getWebDAVLastResult } = f.load('src/main/modules/webdav/index.ts')
+  assert.equal(getWebDAVLastResult().lastSuccess, 123)
+  f.settings['sync.webdav.password'] = 'wrong'
+  const result = await f.run('test')
+  assert.equal(result.success, false)
+  assert.equal(result.lastSuccess, 123)
+  assert.equal(f.stores.get('webdav-status').lastResult.lastSuccess, 123)
+  assert(!Object.hasOwn(f.stores.get('webdav'), 'lastResult'))
+  f.storeWrites.length = 0
+  await f.run('test')
+  assert.deepEqual(f.storeWrites, [['webdav-status', 'lastResult']])
+  assert.equal(getWebDAVLastResult().lastSuccess, 123)
+})
+
+test('settings-only sync does not read existing playlist bases or pending playlist writes', async t => {
+  const f = await fixture(t, ['playlists', 'settings'])
+  assert.equal((await f.run('sync')).success, true)
+  f.settings['sync.webdav.playlists'] = false
+  f.storeReads.length = 0
+  f.dav.requests.length = 0
+  assert.equal((await f.run('sync')).success, true)
+  assert(!f.storeReads.some(([store, key]) => store === 'webdav' && ['playlistBases', 'playlistWrites'].includes(key)), JSON.stringify(f.storeReads))
+  assert(!f.dav.requests.some(req => req.path === f.dav.playlistFile))
+})
+
+test('playlist remote digest follows fresh reads and successful uploads separately from the ordinary backup cache', async t => {
+  const f = await fixture(t, ['playlists', 'settings'])
+  assert.equal((await f.run('sync')).success, true)
+  f.work.wholePlaylistHashes = 0
+  assert.equal((await f.run('sync')).success, true)
+  assert.equal(f.work.wholePlaylistHashes, 1)
+  f.local.playlists.defaultList.push(song('new-local'))
+  assert.equal((await f.run('sync')).success, true)
+  f.work.wholePlaylistHashes = 0
+  assert.equal((await f.run('sync')).success, true)
+  assert.equal(f.work.wholePlaylistHashes, 1)
+  f.dav.seedMobile({ version: '2', lastModified: Date.now(), data: { ...playlists('new-cloud'), tempList: [] } })
+  const changed = await f.run('sync')
+  assert.equal(changed.success, true)
+  assert.deepEqual(changed.downloaded, ['playlists'])
+  assert.equal(f.local.playlists.defaultList[0].id, 'wy_new-cloud')
+})
+
+test('metadata-only conflict defers display work until inspection and shows a metadata hint', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.run('upload')).success, true)
+  delete f.stores.get('webdav').playlistBases
+  f.local.playlists.defaultList[0].meta.albumName = 'Local Album'
+  const duplicate = structuredClone(f.local.playlists)
+  duplicate.defaultList[0].meta.albumName = 'Remote Album'
+  f.dav.seed({ playlists: duplicate })
+  const detected = await f.run('sync')
+  assert.equal(detected.error, 'conflict')
+  assert.equal(detected.diff, undefined)
+  const preview = await f.run('inspect')
+  assert.equal(preview.diff.total, 1)
+  assert.equal(preview.diff.changes[0].detailKind, 'metadata')
+  assert.equal(preview.diff.changes[0].after, '歌曲信息存在差异')
+})
+
+test('test connection uses only the supplied draft and leaves the saved connection unchanged on success or failure', async t => {
+  const f = await fixture(t, ['playlists', 'settings'])
+  const saved = structuredClone(f.settings)
+  const disk = structuredClone(f.stores.get('config_v2'))
+  const draft = { ...f.dav.config, directory: 'draft-primary', playlistsDirectory: 'draft-mobile' }
+  assert.equal((await f.run('test', undefined, false, draft)).success, true)
+  assert(f.dav.directories.has('/dav/draft-primary/'))
+  assert(f.dav.directories.has('/dav/draft-mobile/'))
+  assert.equal(f.dav.files.size, 0)
+  assert.deepEqual(f.settings, saved)
+  assert.deepEqual(f.stores.get('config_v2'), disk)
+  const wrong = { ...draft, password: 'wrong-fixture-only' }
+  const result = await f.run('test', undefined, false, wrong)
+  assert.equal(result.error, 'auth')
+  assert.deepEqual(f.settings, saved)
+  assert.deepEqual(f.stores.get('config_v2'), disk)
+  assert(!JSON.stringify(result).includes(wrong.password))
+  assert.equal(f.local.reads, 0)
+  assert.deepEqual(f.local.writes, [])
+})
+
+test('test connection normalizes the two directories and probes a shared location only once', async t => {
+  const f = await fixture(t, ['playlists', 'settings'])
+  const draft = { ...f.dav.config, directory: '/same//folder/', playlistsDirectory: 'same/folder' }
+  assert.equal((await f.run('test', undefined, false, draft)).success, true)
+  assert.equal(f.dav.requests.filter(req => req.method === 'PUT').length, 1)
+  assert.equal(f.dav.requests.filter(req => req.method === 'DELETE').length, 1)
+  assert.equal(f.dav.files.size, 0)
+  assert(f.dav.directories.has('/dav/same/folder/'))
+})
+
+test('playlist canonical data can sync and test without creating a client for invalid unselected ordinary directory', async t => {
+  const f = await fixture(t, ['playlists'])
+  f.settings['sync.webdav.directory'] = 'bad/../ordinary'
+  f.dav.seedMobile({ version: '2', lastModified: 1, data: { ...f.local.playlists, tempList: [] } })
+  assert.equal((await f.run('sync')).success, true)
+  assert.deepEqual(f.dav.requests.map(({ method, path }) => [method, path]), [['GET', f.dav.playlistFile]])
+  f.local.playlists.loveList.push(song('2'))
+  const result = await f.run('sync')
+  assert.deepEqual(result.uploaded, ['playlists'])
+  assert.equal(result.success, true)
+  assert(f.dav.requests.every(({ path }) => !path.includes('ordinary')))
+  assert.equal((await f.run('test')).success, true)
+  assert.equal(f.dav.requests.filter(req => req.method === 'DELETE').length, 1)
+})
+
+test('ordinary-only sync ignores invalid unselected mobile directory', async t => {
+  const f = await fixture(t, ['settings'])
+  f.settings['sync.webdav.playlistsDirectory'] = 'mobile/../bad'
+  assert.equal((await f.run('sync')).success, true)
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.settings['player.volume'], f.settings['player.volume'])
+  assert(f.dav.requests.every(({ path }) => !path.includes('playlists.json')))
+  assert.equal((await f.run('test')).success, true)
+  assert.equal(f.dav.requests.filter(req => req.method === 'DELETE').length, 1)
+})
+
+test('invalid selected ordinary target is a section failure while valid canonical playlist changes still upload', async t => {
+  const f = await fixture(t, ['playlists', 'settings'])
+  assert.equal((await f.run('sync')).success, true)
+  const previousOrdinary = f.dav.files.get(f.dav.file)
+  f.settings['sync.webdav.directory'] = 'bad/../ordinary'
+  f.local.playlists.loveList.push(song('added'))
+  const result = await f.run('sync')
+  assert.equal(result.success, false)
+  assert.deepEqual(result.failures, [{ sections: ['settings'], error: 'invalid_config' }])
+  assert.deepEqual(result.uploaded, ['playlists'])
+  assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.loveList.map(item => item.id), ['wy_added'])
+  assert.equal(f.dav.files.get(f.dav.file), previousOrdinary)
+})
+
+test('invalid selected mobile target is a section failure while valid ordinary changes still upload', async t => {
+  const f = await fixture(t, ['playlists', 'settings'])
+  assert.equal((await f.run('sync')).success, true)
+  const previousPlaylist = f.dav.files.get(f.dav.playlistFile)
+  f.settings['sync.webdav.playlistsDirectory'] = 'bad/../mobile'
+  f.settings['player.volume'] = 0.4
+  const result = await f.run('sync')
+  assert.equal(result.success, false)
+  assert.deepEqual(result.failures, [{ sections: ['playlists'], error: 'invalid_config' }])
+  assert.deepEqual(result.uploaded, ['settings'])
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.settings['player.volume'], 0.4)
+  assert.equal(f.dav.files.get(f.dav.playlistFile), previousPlaylist)
+})
+
+test('first playlist migration requiring invalid ordinary target stops instead of treating old data as absent', async t => {
+  const f = await fixture(t, ['playlists'])
+  f.settings['sync.webdav.directory'] = 'bad/../ordinary'
+  f.dav.seedLegacy({ playlists: playlists('legacy') })
+  const result = await f.run('sync')
+  assert.equal(result.success, false)
+  assert.deepEqual(result.failures, [{ sections: ['playlists'], error: 'invalid_config' }])
+  assert.equal(f.dav.files.has(f.dav.playlistFile), false)
+  assert.equal(f.dav.requests.filter(req => req.method === 'PUT').length, 0)
+  assert.deepEqual(f.local.playlists.defaultList.map(item => item.id), ['wy_1'])
+  assert.equal((await f.run('upload')).error, 'invalid_config')
+  assert.equal(f.dav.files.has(f.dav.playlistFile), false)
 })

@@ -18,6 +18,7 @@ declare namespace LX {
       playlistChoices?: Record<string, ConflictSide>
     }
     type Request = Exclude<Operation, 'resolve'> |
+    { operation: 'test', config: ConnectionConfig } |
     { operation: 'sync', skipDownloadRestore: true } |
     { operation: 'resolve', resolution: Resolution, skipDownloadRestore?: boolean }
 
@@ -26,6 +27,10 @@ declare namespace LX {
       username: string
       password: string
       directory: string
+    }
+
+    interface ConnectionConfig extends Config {
+      playlistsDirectory: string
     }
 
     interface Data {

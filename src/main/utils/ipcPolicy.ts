@@ -94,7 +94,10 @@ const webdavResolution: Check = v => shape({
   expected: shape({ identity: webdavDigest, items: webdavSectionMap(webdavVersion), coupledDownloads: optional(bool) }),
   playlistChoices: optional(playlistChoices),
 })(v) && (v.playlistChoices === undefined || (v.selection.playlists === undefined && !!v.expected.items.playlists))
+const webdavTestConfig: Check = v => shape({ url: str, username: str, password: str, directory: str, playlistsDirectory: str })(v) &&
+  Object.keys(v).length === 5
 add('winMain_', 'webdav_action', v => oneOf('test', 'upload', 'download', 'sync', 'inspect')(v) ||
+  (shape({ operation: oneOf('test'), config: webdavTestConfig })(v) && Object.keys(v).length === 2) ||
   shape({ operation: oneOf('sync'), skipDownloadRestore: oneOf(true) })(v) ||
   shape({ operation: oneOf('resolve'), resolution: webdavResolution, skipDownloadRestore: optional(bool) })(v))
 add('winMain_', 'set_user_api', str)

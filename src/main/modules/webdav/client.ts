@@ -37,7 +37,8 @@ export const resolveConfig = (config: LX.WebDAV.Config, fileName = FILE_NAME) =>
   const directories = parts.map((_, index) => new URL(parts.slice(0, index + 1).map(encodeURIComponent).join('/') + '/', base))
   const directory = directories[directories.length - 1] ?? base
   if (![FILE_NAME, 'playlists.json', 'user_apis.json'].includes(fileName)) throw new WebDAVError('invalid_config')
-  return { base, directories, directory, file: new URL(fileName, directory) }
+  const file = new URL(fileName, directory)
+  return { base, directories, directory, file, identity: `${file.href}\n${config.username}` }
 }
 
 export const createClient = (config: LX.WebDAV.Config, fileName = FILE_NAME) => {
@@ -177,7 +178,8 @@ export const createClient = (config: LX.WebDAV.Config, fileName = FILE_NAME) => 
   }
 
   return {
-    identity: `${paths.file.href}\n${config.username}`,
+    identity: paths.identity,
+    directory: paths.directory.href,
     read: (previous?: RemoteFile) => readFile(paths.file, previous),
     async write(content: string, previous: RemoteFile, checkCurrent?: () => Promise<void>) {
       if (previous.content == null) {

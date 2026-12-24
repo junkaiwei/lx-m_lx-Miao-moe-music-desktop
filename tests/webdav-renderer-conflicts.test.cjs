@@ -18,8 +18,8 @@ function fixture(t, persisted = null, { appSetting = {}, lock = 'available' } = 
     '@common/utils/vueTools': { reactive: value => value },
     '@renderer/utils/ipc': {
       getWebDAVLastResult: async() => persisted,
-      runWebDAV: async(operation, resolution, skipDownloadRestore) => {
-        calls.push(skipDownloadRestore ? [operation, resolution, skipDownloadRestore] : [operation, resolution])
+      runWebDAV: async(operation, resolution, skipDownloadRestore, testConfig) => {
+        calls.push(testConfig ? [operation, resolution, skipDownloadRestore, testConfig] : skipDownloadRestore ? [operation, resolution, skipDownloadRestore] : [operation, resolution])
         const result = replies.shift()
         if (result instanceof Error) throw result
         return { time: 123, operation, uploaded: [], downloaded: [], ...result }
@@ -182,4 +182,306 @@ test('WebDAV dialog compiles with the fine-grained choices and independent appli
   assert.deepEqual(template.errors, [])
   assert.match(template.code, /setting__sync_webdav_playlist_remaining/)
   assert.match(template.code, /setting__sync_webdav_conflict_apply_scope/)
+})
+
+test('renderer store forwards the test draft only on explicit connectivity action', async t => {
+  const f = fixture(t)
+  const draft = { url: 'https://draft.invalid', username: 'draft', password: ' fixture ', directory: 'ordinary', playlistsDirectory: 'mobile' }
+  f.replies.push({ success: true }, { success: true }, { success: false, error: 'auth' })
+  assert.equal((await f.runWebDAVAction('test', undefined, draft)).success, true)
+  await f.runWebDAVAction('sync')
+  assert.equal((await f.runWebDAVAction('test', undefined, draft)).error, 'auth')
+  assert.deepEqual(f.calls, [['test', undefined, false, draft], ['sync', undefined], ['test', undefined, false, draft]])
+})
+
+test('main IPC accepts an exact five-string draft solely in the explicit test request', () => {
+  const policy = loadTypescript({ path: require('node:path'), os: require('node:os'), crypto: require('node:crypto'), 'electron-log/node': { hooks: [], error() {} } })('src/main/utils/ipcPolicy.ts')
+  const url = 'file:///window/main.html'
+  const sender = { mainFrame: { url }, once() {}, isDestroyed: () => false }
+  const event = { sender, senderFrame: sender.mainFrame }
+  policy.registerIpcWindow(sender, 'main', url)
+  const draft = { url: 'https://draft.invalid', username: 'draft', password: ' fixture ', directory: 'ordinary', playlistsDirectory: 'mobile' }
+  const send = params => policy.assertIpcRequest(event, 'winMain_webdav_action', params)
+  assert.doesNotThrow(() => send('test'))
+  assert.doesNotThrow(() => send({ operation: 'test', config: draft }))
+  const { password: _, ...missing } = draft
+  for (const request of [
+    { operation: 'test', config: missing },
+    { operation: 'test', config: { ...draft, password: 42 } },
+    { operation: 'test', config: { ...draft, password: 'x'.repeat(8193) } },
+    { operation: 'test', config: { ...draft, password: 'x\0y' } },
+    { operation: 'test', config: { ...draft, extra: 'not allowed' } },
+    { operation: 'test', config: draft, extra: true },
+    { operation: 'upload', config: draft },
+  ]) assert.throws(() => send(request), { code: 'IPC_ARGUMENT_INVALID' })
+})
+
+function configurationFixture({ clean = false, confirmed = true, failSave = false, autoSync } = {}) {
+  const fs = require('node:fs')
+  const ts = require('typescript')
+  const { computed, reactive, watch, nextTick } = require('vue')
+  const source = fs.readFileSync('src/renderer/views/Setting/components/SettingSync/SyncWebDAV.vue', 'utf8')
+  const saved = { value: false }, saving = { value: false }, saveError = { value: '' }
+  const disabled = { value: false }, sourceImporting = { value: false }, sourceStatus = { value: '' }
+  const connectionKeys = ['url', 'username', 'password', 'directory', 'playlistsDirectory']
+  const old = Object.fromEntries(connectionKeys.map(key => ['sync.webdav.' + key, 'old-' + key]))
+  if (autoSync !== undefined) Object.assign(old, { 'sync.webdav.enable': true, 'sync.webdav.autoSync': autoSync, 'sync.webdav.interval': 5 })
+  const setting = reactive({ ...old })
+  const form = reactive(clean
+    ? Object.fromEntries(connectionKeys.map(key => [key, old['sync.webdav.' + key]]))
+    : { url: ' https://draft.invalid ', username: 'new-user', password: ' new-password ', directory: ' ordinary ', playlistsDirectory: ' mobile ' })
+  for (const key of connectionKeys) watch(() => setting['sync.webdav.' + key], value => { form[key] = value }, { flush: 'sync' })
+  const dirty = computed(() => connectionKeys.some(key => form[key] !== setting['sync.webdav.' + key]))
+  const calls = []
+  const replies = []
+  const targets = []
+  const webdav = reactive({ busy: false, operation: null, result: null })
+  const deps = {
+    form, saved, saving, saveError, sourceImporting, sourceStatus, dirty, disabled, connectionKeys,
+    t: value => value, formatError: error => String(error), getErrorInfo: error => error,
+    updateSetting: async patch => {
+      calls.push(['save', patch])
+      if (failSave) throw new Error('save failed')
+      Object.assign(setting, patch)
+      await nextTick()
+    },
+    runWebDAVAction: async (operation, _resolution, config) => {
+      calls.push(['action', operation, config])
+      targets.push([operation, config?.directory ?? setting['sync.webdav.directory']])
+      webdav.busy = true
+      webdav.operation = operation
+      try {
+        const reply = replies.shift()
+        webdav.result = typeof reply === 'function' ? await reply() : (reply ?? { success: true })
+        return webdav.result
+      } finally {
+        webdav.busy = false
+        webdav.operation = null
+      }
+    },
+    dialog: { confirm: async () => { calls.push(['confirm']); return confirmed } },
+    selected: { value: [] }, sectionNames: () => '',
+    inspectConflicts: async () => calls.push(['inspect']),
+    readWebDAVSourceBackup: async () => { calls.push(['source']); return 'source' },
+    importWebDAVSourceBackup: async () => ({ imported: [], errors: [] }),
+    intervalInput: { value: '5' },
+  }
+  const code = ts.transpileModule(source.slice(source.indexOf('const saveConnection ='), source.indexOf('</script>')), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const api = new Function(...Object.keys(deps), code + '\nreturn { saveConnection, run, importSources }')(...Object.values(deps))
+  const scheduler = autoSync === undefined ? undefined : scheduleFixture(setting, webdav, deps.runWebDAVAction)
+  return { ...api, form, saved, saving, disabled, saveError, old, setting, calls, replies, targets, scheduler }
+}
+
+test('test and save captures draft, waits for success, saves all five fields atomically; failed test makes no setting write', async () => {
+  const f = configurationFixture()
+  const input = { ...f.form }
+  f.replies.push({ success: false, error: 'auth' })
+  assert.equal(await f.saveConnection(), false)
+  assert.deepEqual(f.setting, f.old)
+  assert.deepEqual(f.form, input)
+  assert.equal(f.calls.length, 1)
+  let release
+  f.replies.push(() => new Promise(resolve => { release = resolve }))
+  const active = f.saveConnection()
+  assert.equal(f.saving.value, true)
+  assert.equal(await f.saveConnection(), false)
+  assert.equal(f.saving.value, true)
+  assert.deepEqual(f.setting, f.old)
+  release({ success: true })
+  assert.equal(await active, true)
+  assert.equal(f.saved.value, true)
+  assert.deepEqual(f.setting, {
+    'sync.webdav.url': 'https://draft.invalid', 'sync.webdav.username': 'new-user',
+    'sync.webdav.password': ' new-password ', 'sync.webdav.directory': 'ordinary', 'sync.webdav.playlistsDirectory': 'mobile',
+  })
+  assert.deepEqual(f.calls.map(call => call.slice(0, 2)), [['action', 'test'], ['action', 'test'], ['save', f.setting]])
+  // Explicit test and save still tests the unchanged connection, without a setting write.
+  await f.saveConnection()
+  assert.deepEqual(f.calls.at(-1).slice(0, 2), ['action', 'test'])
+  assert.equal(f.calls.filter(call => call[0] === 'save').length, 1)
+})
+
+test('manual actions use one successful probe and one save on a dirty draft, or neither on unchanged config', async () => {
+  for (const clean of [false, true]) {
+    for (const operation of ['sync', 'upload', 'download', 'import']) {
+      const f = configurationFixture({ clean })
+      if (operation === 'import') await f.importSources()
+      else await f.run(operation)
+      const expected = [
+        ...(['upload', 'download'].includes(operation) ? [['confirm']] : []),
+        ...(clean ? [] : [['action', 'test'], ['save']]),
+        ...(operation === 'import' ? [['source']] : [['action', operation]]),
+      ]
+      assert.deepEqual(f.calls.map(call => call[0] === 'action' ? call.slice(0, 2) : call.slice(0, 1)), expected)
+      if (operation !== 'import') assert.deepEqual(f.targets.at(-1), [operation, clean ? 'old-directory' : 'ordinary'])
+      assert.equal(f.setting['sync.webdav.directory'], clean ? 'old-directory' : 'ordinary')
+    }
+  }
+})
+
+test('a failed connection test or save stops every dirty manual action and keeps the original input and saved config', async () => {
+  for (const failSave of [false, true]) {
+    for (const operation of ['sync', 'upload', 'download', 'import']) {
+      const f = configurationFixture({ failSave })
+      const input = { ...f.form }
+      if (!failSave) f.replies.push({ success: false, error: 'auth' })
+      if (operation === 'import') await f.importSources()
+      else await f.run(operation)
+      const expected = [
+        ...(['upload', 'download'].includes(operation) ? [['confirm']] : []),
+        ['action', 'test'],
+        ...(failSave ? [['save']] : []),
+      ]
+      assert.deepEqual(f.calls.map(call => call[0] === 'action' ? call.slice(0, 2) : call.slice(0, 1)), expected)
+      assert.deepEqual(f.setting, f.old)
+      assert.deepEqual(f.form, input)
+      assert.equal(f.saving.value, false)
+      if (failSave) assert.match(f.saveError.value, /save failed/)
+    }
+  }
+})
+
+test('cancelling upload or download skips the connection test and setting save', async () => {
+  for (const operation of ['upload', 'download']) {
+    const f = configurationFixture({ confirmed: false })
+    const input = { ...f.form }
+    await f.run(operation)
+    assert.deepEqual(f.calls, [['confirm']])
+    assert.deepEqual(f.setting, f.old)
+    assert.deepEqual(f.form, input)
+  }
+})
+
+test('failed directory probe then source import cannot save the draft or redirect the scheduled sync', async () => {
+  const f = configurationFixture({ autoSync: true })
+  try {
+    f.replies.push({ success: false, error: 'auth' }, { success: false, error: 'auth' })
+    assert.equal(await f.saveConnection(), false)
+    await f.importSources()
+    assert.deepEqual(f.calls.map(call => call.slice(0, 2)), [['action', 'test'], ['action', 'test']])
+    assert.deepEqual(f.setting, f.old)
+    assert.deepEqual(f.scheduler.delays(), [10_000])
+    await f.scheduler.fire()
+    assert.deepEqual(f.targets, [['test', 'ordinary'], ['test', 'ordinary'], ['sync', 'old-directory']])
+    assert.deepEqual(f.setting, f.old)
+  } finally { f.scheduler.unmount() }
+})
+
+test('dirty manual sync consumes the ten-second auto trigger; explicit save does not start auto sync when disabled', async () => {
+  const auto = configurationFixture({ autoSync: true })
+  try {
+    await auto.run('sync')
+    assert.deepEqual(auto.targets, [['test', 'ordinary'], ['sync', 'ordinary']])
+    assert.deepEqual(auto.scheduler.delays(), [300_000])
+  } finally { auto.scheduler.unmount() }
+
+  const off = configurationFixture({ autoSync: false })
+  try {
+    assert.equal(await off.saveConnection(), true)
+    assert.deepEqual(off.targets, [['test', 'ordinary']])
+    assert.deepEqual(off.scheduler.delays(), [])
+  } finally { off.scheduler.unmount() }
+})
+
+test('renderer IPC request and actual main handler route explicit draft separately from saved config operations', async () => {
+  const fs = require('node:fs')
+  const ts = require('typescript')
+  const source = fs.readFileSync('src/renderer/utils/ipc.ts', 'utf8')
+  const code = ts.transpileModule(source.slice(source.indexOf('export const runWebDAV ='), source.indexOf('export const getWebDAVLastResult =')), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const requests = [], mainCalls = []
+  const handlers = new Map()
+  loadTypescript({
+    '@common/mainIpc': { mainHandle: (name, callback) => handlers.set(name, callback) },
+    '@main/modules/sync': {}, '../main': {},
+    '@main/modules/webdav': { runWebDAV: (...args) => { mainCalls.push(args); return { success: true } } },
+  })('src/main/modules/winMain/rendererEvent/sync.ts').default()
+  const events = loadTypescript()('src/common/ipcNames.ts').WIN_MAIN_RENDERER_EVENT_NAME
+  const ipc = {}
+  const invoke = async(name, params) => { requests.push(params); return handlers.get(name)({ params }) }
+  new Function('exports', 'rendererInvoke', 'WIN_MAIN_RENDERER_EVENT_NAME', code)(ipc, invoke, events)
+  const draft = { url: 'https://draft.invalid', username: 'u', password: 'fixture-only', directory: 'primary', playlistsDirectory: 'mobile' }
+  await ipc.runWebDAV('test', undefined, false, draft)
+  await ipc.runWebDAV('upload')
+  await ipc.runWebDAV('sync', undefined, true)
+  assert.deepEqual(requests, [{ operation: 'test', config: draft }, 'upload', { operation: 'sync', skipDownloadRestore: true }])
+  assert.deepEqual(mainCalls, [['test', undefined, false, draft], ['upload'], ['sync', undefined, true]])
+})
+
+function scheduleFixture(appSetting, webdav, runWebDAVAction) {
+  const fs = require('node:fs')
+  const ts = require('typescript')
+  const { watch } = require('vue')
+  const source = fs.readFileSync('src/renderer/core/useApp/useWebDAV.ts', 'utf8')
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const timers = new Map()
+  let sequence = 0
+  const exports = {}
+  let unmount
+  const dependencies = {
+    '@common/utils/vueTools': { watch, onBeforeUnmount: fn => { unmount = fn } },
+    '@renderer/store/setting': { appSetting },
+    '@renderer/store/webdav': { webdav, initWebDAVStatus: async() => {}, runWebDAVAction },
+  }
+  new Function('exports', 'require', 'setTimeout', 'clearTimeout', 'window', 'navigator', code)(
+    exports, key => dependencies[key], (fn, delay) => { timers.set(++sequence, { fn, delay }); return sequence },
+    id => timers.delete(id), { addEventListener() {}, removeEventListener() {} }, { onLine: true },
+  )
+  exports.default()()
+  return {
+    delays: () => [...timers.values()].map(timer => timer.delay),
+    fire: async () => {
+      assert.equal(timers.size, 1)
+      const [id, timer] = timers.entries().next().value
+      timers.delete(id)
+      await timer.fn()
+    },
+    unmount: () => unmount(),
+  }
+}
+
+test('completed manual data operation cancels configuration-save auto trigger, test action does not; auto-off stays off', async () => {
+  const { reactive, nextTick } = require('vue')
+  const appSetting = reactive({
+    'sync.webdav.enable': true, 'sync.webdav.autoSync': true, 'sync.webdav.url': 'https://old.invalid', 'sync.webdav.interval': 5,
+  })
+  const webdav = reactive({ busy: false, operation: null, result: null })
+  const { delays, unmount } = scheduleFixture(appSetting, webdav, async() => { assert.fail('timer has not fired') })
+  assert.deepEqual(delays(), [10000])
+  // Startup's persisted last result is not a newly completed operation.
+  webdav.result = { operation: 'sync', success: true }
+  await nextTick()
+  assert.deepEqual(delays(), [10000])
+  for (const operation of ['sync', 'upload', 'download']) {
+    appSetting['sync.webdav.url'] += '/changed'
+    await nextTick()
+    assert.deepEqual(delays(), [10000])
+    webdav.operation = operation
+    webdav.operation = null
+    webdav.result = { operation, success: true }
+    await nextTick()
+    assert.deepEqual(delays(), [300000])
+  }
+  appSetting['sync.webdav.url'] += '/test-save'
+  await nextTick()
+  webdav.operation = 'test'
+  webdav.operation = null
+  webdav.result = { operation: 'test', success: true }
+  await nextTick()
+  assert.deepEqual(delays(), [10000])
+  appSetting['sync.webdav.autoSync'] = false
+  await nextTick()
+  assert.deepEqual(delays(), [])
+  webdav.operation = 'upload'
+  webdav.operation = null
+  webdav.result = { operation: 'upload', success: true }
+  await nextTick()
+  assert.deepEqual(delays(), [])
+  unmount()
+  assert.deepEqual(delays(), [])
 })

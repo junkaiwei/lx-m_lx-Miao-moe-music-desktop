@@ -9,11 +9,13 @@ import type { QQLoginContext, QQLoginSnapshot } from '@common/qqWebCookie'
 
 type RemoveListener = () => void
 
-export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.WebDAV.Resolution, skipDownloadRestore = false) => {
+export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.WebDAV.Resolution, skipDownloadRestore = false, testConfig?: LX.WebDAV.ConnectionConfig) => {
   let request: LX.WebDAV.Request
   if (operation === 'resolve') {
     if (!resolution) throw new Error('WEBDAV_INVALID_CONFIG')
     request = { operation, resolution, skipDownloadRestore }
+  } else if (operation === 'test' && testConfig) {
+    request = { operation, config: testConfig }
   } else {
     request = operation === 'sync' && skipDownloadRestore ? { operation, skipDownloadRestore: true } : operation
   }
