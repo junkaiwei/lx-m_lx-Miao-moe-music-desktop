@@ -54,6 +54,7 @@ export const buildPlaylistBase = (playlists: Playlists, local: string, remote: s
   ({ local, remote, ...contentBase(playlists, digest) })
 
 export const playlistContentDigest = (playlists: Playlists, digest: Digest) => digest(contentBase(playlists, digest))
+export const playlistBaseDigest = ({ local: _local, remote: _remote, ...content }: PlaylistBase, digest: Digest) => digest(content)
 
 const maxTime = (...times: Array<number | null | undefined>) => {
   let best: number | null = null
@@ -230,9 +231,10 @@ export const mergePlaylists = (
   remote: Playlists,
   digest: Digest,
   choices?: ReadonlyMap<string, Side>,
+  prepared?: { local: PlaylistBase, remote: PlaylistBase },
 ): { playlists: Playlists, conflicts: PlaylistConflict[], changes: { added: number, removed: number } } => {
-  const left = contentBase(local, digest)
-  const right = contentBase(remote, digest)
+  const left = prepared?.local ?? contentBase(local, digest)
+  const right = prepared?.remote ?? contentBase(remote, digest)
   const conflicts: PlaylistConflict[] = []
   const choose = (
     kind: PlaylistConflict['kind'],

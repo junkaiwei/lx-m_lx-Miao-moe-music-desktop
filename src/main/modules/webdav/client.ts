@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { WebDAVError } from './errors'
 
 const MAX_BYTES = 32 * 1024 * 1024
-const TIMEOUT = 30_000
+const TIMEOUT = 15_000
 const FILE_NAME = 'lx-music-sync.json'
 
 interface Response {
@@ -88,53 +88,103 @@ export const createClient = (config: LX.WebDAV.Config, fileName = FILE_NAME) => 
     return response
   }
 
+  const transient = (error: unknown) => error instanceof WebDAVError && (
+    error.code === 'network' || error.code === 'timeout' ||
+    (error.code === 'http' && [408, 429, 500, 502, 503, 504].includes(error.statusCode ?? 0))
+  )
+
   const expectStatus = (response: Response, statuses: number[]) => {
     if (!statuses.includes(response.status)) throw new WebDAVError('http', undefined, response.status)
   }
 
+  const checkedRequest = async(method: string, url: URL, statuses: number[], body = '', headers: Record<string, string> = {}, retry = true) => {
+    const send = async() => {
+      const response = await request(method, url, body, headers)
+      expectStatus(response, statuses)
+      return response
+    }
+    try {
+      return await send()
+    } catch (error) {
+      if (!retry || !transient(error)) throw error
+      return send()
+    }
+  }
+
   const checkDirectory = async(url: URL) => {
-    const response = await request('PROPFIND', url, '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>', {
+    const response = await checkedRequest('PROPFIND', url, [207], '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>', {
       Depth: '0',
       'Content-Type': 'application/xml; charset=utf-8',
     })
-    expectStatus(response, [207])
     if (!/<(?:[\w.-]+:)?collection(?:\s[^>]*)?\s*\/?\s*>/.test(response.body)) throw new WebDAVError('invalid_config')
   }
 
   const ensureDirectory = async() => {
     await checkDirectory(paths.base)
     for (const directory of paths.directories) {
-      const response = await request('MKCOL', directory)
-      expectStatus(response, [201, 405])
+      const response = await checkedRequest('MKCOL', directory, [201, 405])
       if (response.status == 405) await checkDirectory(directory)
+    }
+  }
+
+  const readFile = async(url: URL, previous?: RemoteFile, retry = true): Promise<RemoteFile> => {
+    const headers: Record<string, string> = {}
+    if (previous?.content != null) {
+      if (previous.etag) headers['If-None-Match'] = previous.etag
+      else if (previous.lastModified) headers['If-Modified-Since'] = previous.lastModified
+    }
+    const response = await checkedRequest('GET', url, [200, 304, 404], '', headers, retry)
+    if (response.status === 304 && previous?.content != null) return { ...previous, etag: response.headers.etag ?? previous.etag, lastModified: response.headers['last-modified'] ?? previous.lastModified, unchanged: true }
+    if (response.status == 404) return { content: null }
+    expectStatus(response, [200])
+    return { content: response.body, etag: response.headers.etag, lastModified: response.headers['last-modified'] }
+  }
+
+  const putFile = async(url: URL, content: string, previous: RemoteFile, contentType: string, checkCurrent?: () => Promise<void>) => {
+    const headers: Record<string, string> = { 'Content-Type': contentType }
+    if (previous.content == null) headers['If-None-Match'] = '*'
+    else if (previous.etag && !previous.etag.startsWith('W/')) headers['If-Match'] = previous.etag
+    else if (previous.lastModified) headers['If-Unmodified-Since'] = previous.lastModified
+    else throw new WebDAVError('missing_validator')
+    const send = async() => {
+      const response = await request('PUT', url, content, headers)
+      expectStatus(response, [200, 201, 204])
+      return { content, etag: response.headers.etag, lastModified: response.headers['last-modified'] }
+    }
+    try {
+      return await send()
+    } catch (error) {
+      if (!transient(error)) throw error
+      try {
+        const current = await readFile(url, undefined, false).catch(() => { throw error })
+        if (current.content === content) return current
+        if (current.content !== previous.content ||
+          (current.content != null && (previous.etag && !previous.etag.startsWith('W/')
+            ? current.etag !== previous.etag : current.lastModified !== previous.lastModified))) throw new WebDAVError('remote_changed')
+        await checkCurrent?.()
+        try {
+          return await send()
+        } catch (retryError) {
+          // A retry 412 cannot disprove the first, uncertain PUT.
+          throw retryError instanceof WebDAVError && retryError.code === 'remote_changed' ? error : retryError
+        }
+      } catch (uncertain) {
+        // The first PUT may already have committed; do not discard recovery evidence.
+        const original = uncertain instanceof WebDAVError ? uncertain : new WebDAVError('local_error', undefined, undefined, uncertain)
+        throw new WebDAVError(original.code, original.sections, original.statusCode, original.cause, true)
+      }
     }
   }
 
   return {
     identity: `${paths.file.href}\n${config.username}`,
-    async read(previous?: RemoteFile): Promise<RemoteFile> {
-      const headers: Record<string, string> = {}
-      if (previous?.content != null) {
-        if (previous.etag) headers['If-None-Match'] = previous.etag
-        else if (previous.lastModified) headers['If-Modified-Since'] = previous.lastModified
-      }
-      const response = await request('GET', paths.file, '', headers)
-      if (response.status === 304 && previous?.content != null) return { ...previous, etag: response.headers.etag ?? previous.etag, lastModified: response.headers['last-modified'] ?? previous.lastModified, unchanged: true }
-      if (response.status == 404) return { content: null }
-      expectStatus(response, [200])
-      return { content: response.body, etag: response.headers.etag, lastModified: response.headers['last-modified'] }
-    },
-    async write(content: string, previous: RemoteFile) {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8' }
+    read: (previous?: RemoteFile) => readFile(paths.file, previous),
+    async write(content: string, previous: RemoteFile, checkCurrent?: () => Promise<void>) {
       if (previous.content == null) {
         await ensureDirectory()
-        headers['If-None-Match'] = '*'
-      } else if (previous.etag && !previous.etag.startsWith('W/')) headers['If-Match'] = previous.etag
-      else if (previous.lastModified) headers['If-Unmodified-Since'] = previous.lastModified
-      else throw new WebDAVError('missing_validator')
-      const response = await request('PUT', paths.file, content, headers)
-      expectStatus(response, [200, 201, 204])
-      return { content, etag: response.headers.etag, lastModified: response.headers['last-modified'] }
+        await checkCurrent?.()
+      }
+      return putFile(paths.file, content, previous, 'application/json; charset=utf-8', checkCurrent)
     },
     async test() {
       await ensureDirectory()
@@ -142,13 +192,11 @@ export const createClient = (config: LX.WebDAV.Config, fileName = FILE_NAME) => 
       const content = randomUUID()
       let created = false
       try {
-        expectStatus(await request('PUT', probe, content, { 'If-None-Match': '*', 'Content-Type': 'text/plain' }), [200, 201, 204])
+        await putFile(probe, content, { content: null }, 'text/plain')
         created = true
-        const response = await request('GET', probe)
-        expectStatus(response, [200])
-        if (response.body != content) throw new WebDAVError('invalid_data')
+        if ((await readFile(probe)).content != content) throw new WebDAVError('invalid_data')
       } finally {
-        if (created) expectStatus(await request('DELETE', probe), [200, 204, 404])
+        if (created) await checkedRequest('DELETE', probe, [200, 204, 404])
       }
     },
   }

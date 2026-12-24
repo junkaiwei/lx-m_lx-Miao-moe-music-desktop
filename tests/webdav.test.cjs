@@ -16,11 +16,13 @@ async function fixture(t, selected = ['playlists']) {
   const dav = await createDAV()
   t.after(() => dav.close())
   const stores = new Map()
+  const storeWrites = []
+  const work = { songHashes: 0, wholePlaylistHashes: 0, revisionReads: 0 }
   const getStore = name => {
     if (!stores.has(name)) stores.set(name, {})
     return {
       get: key => structuredClone(stores.get(name)[key]),
-      set: (key, value) => { stores.get(name)[key] = structuredClone(value) },
+      set: (key, value) => { storeWrites.push([name, key]); stores.get(name)[key] = structuredClone(value) },
       override: value => { stores.set(name, structuredClone(value)) },
       snapshot: () => structuredClone(stores.get(name)),
       acceptCommitted: value => stores.set(name, structuredClone(value)),
@@ -59,7 +61,16 @@ async function fixture(t, selected = ['playlists']) {
     },
   }
   const load = createLoader(overrides)
-  const { isCompleted, portableDownloads, hash } = load('src/main/modules/webdav/data.ts')
+  const dataModule = load('src/main/modules/webdav/data.ts')
+  const { isCompleted, portableDownloads, hash } = dataModule
+  overrides['./data'] = { ...dataModule, hash(value) {
+    if (value && typeof value === 'object') {
+      if (value.meta && typeof value.id === 'string') work.songHashes++
+      if (Array.isArray(value.defaultList) && Array.isArray(value.userList) &&
+        (value.defaultList.some(track => track.meta) || value.loveList.some(track => track.meta) || value.userList.some(list => list.list.some(track => track.meta)))) work.wholePlaylistHashes++
+    }
+    return hash(value)
+  } }
   const { WebDAVError } = load('src/main/modules/webdav/errors.ts')
   const revision = selected => JSON.stringify({
     playlists: selected.includes('playlists') ? local.playlists : undefined,
@@ -67,7 +78,7 @@ async function fixture(t, selected = ['playlists']) {
     dislike: selected.includes('dislike') ? local.dislike : undefined,
   })
   Object.assign(global.lx.worker.dbService, {
-    webdavRevision: async selected => revision(selected),
+    webdavRevision: async selected => { work.revisionReads++; return revision(selected) },
     webdavRead: async(selected, playlistTarget) => {
       local.reads++
       const data = {}
@@ -108,7 +119,7 @@ async function fixture(t, selected = ['playlists']) {
     },
   })
   return {
-    dav, local, settings, stores, load,
+    dav, local, settings, stores, storeWrites, work, load,
     run: load('src/main/modules/webdav/index.ts').runWebDAV,
     restart: () => createLoader(overrides)('src/main/modules/webdav/index.ts'),
   }
@@ -1164,9 +1175,15 @@ test('an uncertain recovery choice is still pending if its replacement PUT also 
   assert.equal((await f.run('sync')).success, true)
   f.local.playlists = playlists('A')
   f.dav.seed({ playlists: playlists('B') })
+  let writeReplyLost = false
   f.dav.control.beforeRequest = (req, res, body) => {
+    if (req.method === 'GET' && writeReplyLost) {
+      res.writeHead(503).end()
+      return true
+    }
     if (req.method !== 'PUT') return
     f.dav.files.set(req.url, body)
+    writeReplyLost = true
     res.destroy()
     return true
   }
@@ -1189,4 +1206,389 @@ test('an uncertain recovery choice is still pending if its replacement PUT also 
   assert.equal((await restarted.runWebDAV('sync')).error, 'conflict')
   assert.deepEqual(playlistIds(f.local.playlists), ['D'])
   assert.deepEqual(cloudPlaylistIds(f), ['B', 'A', 'C'])
+})
+
+
+test('a no-change playlist round performs no PUT, restore or repeated synchronization record writes', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.run('sync')).success, true)
+  f.storeWrites.length = 0
+  f.local.writes.length = 0
+  f.dav.requests.length = 0
+  assert.equal((await f.run('sync')).success, true)
+  assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.playlistFile).map(req => req.method), ['GET'])
+  assert.deepEqual(f.local.writes, [])
+  assert.deepEqual(f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult'), [])
+})
+
+test('shared GET retries temporary failure once and never retries authentication rejection', async t => {
+  const f = await fixture(t)
+  await f.run('sync')
+  let attempts = 0
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method === 'GET' && req.url === f.dav.playlistFile && ++attempts === 1) { res.writeHead(503).end(); return true }
+  }
+  assert.equal((await f.run('sync')).success, true)
+  assert.equal(attempts, 2)
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method === 'GET' && req.url === f.dav.playlistFile) { attempts++; res.writeHead(401).end(); return true }
+  }
+  attempts = 0
+  assert.equal((await f.run('sync')).error, 'auth')
+  assert.equal(attempts, 1)
+})
+
+test('a lost shared PUT acknowledgement confirms the cloud before retrying and records success exactly once', async t => {
+  const f = await fixture(t)
+  await f.run('sync')
+  f.local.playlists = playlists('updated')
+  f.dav.requests.length = 0
+  f.dav.control.beforeRequest = (req, res, body) => {
+    if (req.method !== 'PUT' || req.url !== f.dav.playlistFile) return
+    f.dav.files.set(req.url, body)
+    req.socket.destroy()
+    return true
+  }
+  const result = await f.run('sync')
+  assert.equal(result.success, true, JSON.stringify(result))
+  assert.deepEqual(result.uploaded, ['playlists'])
+  assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.playlistFile).map(req => req.method), ['GET', 'PUT', 'GET'])
+  assert.deepEqual(cloudPlaylistIds(f), ['updated'])
+  assert.deepEqual(f.stores.get('webdav').playlistWrites, {})
+})
+
+test('a temporary shared PUT rejection reads the cloud then retries the same conditional write at most once', async t => {
+  const f = await fixture(t)
+  await f.run('sync')
+  f.local.playlists = playlists('updated')
+  let puts = 0
+  f.dav.requests.length = 0
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method === 'PUT' && req.url === f.dav.playlistFile && ++puts === 1) { res.writeHead(503).end(); return true }
+  }
+  assert.equal((await f.run('sync')).success, true)
+  assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.playlistFile).map(req => req.method), ['GET', 'PUT', 'GET', 'PUT'])
+  const writes = f.dav.requests.filter(req => req.method === 'PUT')
+  assert.equal(writes[0].headers['if-match'], writes[1].headers['if-match'])
+  assert.equal(writes[0].body, writes[1].body)
+  assert.deepEqual(cloudPlaylistIds(f), ['updated'])
+  f.local.playlists = playlists('another')
+  puts = 0
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method === 'PUT' && req.url === f.dav.playlistFile) { puts++; res.writeHead(503).end(); return true }
+  }
+  assert.equal((await f.run('sync')).success, false)
+  assert.equal(puts, 2)
+  assert.deepEqual(cloudPlaylistIds(f), ['updated'])
+})
+
+test('a local edit before uncertain PUT readback completes prevents retrying a stale body', async t => {
+  const f = await fixture(t)
+  await f.run('sync')
+  f.local.playlists = playlists('updated')
+  let puts = 0
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method !== 'PUT' || req.url !== f.dav.playlistFile) return
+    puts++
+    f.local.playlists = playlists('changed-locally')
+    res.writeHead(503).end()
+    return true
+  }
+  assert.equal((await f.run('sync')).error, 'local_changed')
+  assert.equal(puts, 1)
+  assert.deepEqual(cloudPlaylistIds(f), ['1'])
+  assert.deepEqual(playlistIds(f.local.playlists), ['changed-locally'])
+})
+
+test('a different cloud body after an ambiguous PUT preserves the prepared recovery record and does not resend', async t => {
+  const f = await fixture(t)
+  await f.run('sync')
+  f.local.playlists = playlists('updated')
+  let puts = 0
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.method !== 'PUT' || req.url !== f.dav.playlistFile) return
+    puts++
+    f.dav.seed({ playlists: playlists('other-device') })
+    res.writeHead(503).end()
+    return true
+  }
+  const result = await f.run('sync')
+  assert.equal(result.success, false)
+  assert.equal(puts, 1)
+  assert.deepEqual(cloudPlaylistIds(f), ['other-device'])
+  const pending = Object.values(f.stores.get('webdav').playlistWrites)
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].confirmed, false)
+})
+
+
+test('all file requests use the same 15-second wall deadline and one retry', async t => {
+  const f = await fixture(t)
+  const createClient = f.load('src/main/modules/webdav/client.ts').createClient
+  const shared = createClient(f.dav.config, 'user_apis.json')
+  const ordinary = createClient(f.dav.config)
+  const setTimeoutOriginal = global.setTimeout
+  const deadlines = []
+  global.setTimeout = (callback, ms, ...rest) => {
+    if (ms === 15000 || ms === 30000) {
+      deadlines.push(ms)
+      return setTimeoutOriginal(callback, 30, ...rest)
+    }
+    return setTimeoutOriginal(callback, ms, ...rest)
+  }
+  try {
+    let attempts = 0
+    f.dav.control.beforeRequest = req => {
+      if (++attempts % 2 === 1) return true // Simulate a server that never responds.
+    }
+    assert.equal((await shared.read()).content, null)
+    assert.equal(attempts, 2)
+    assert.deepEqual(deadlines, [15000, 15000])
+    assert.equal((await ordinary.read()).content, null)
+    assert.equal(attempts, 4)
+    assert.deepEqual(deadlines, [15000, 15000, 15000, 15000])
+  } finally {
+    global.setTimeout = setTimeoutOriginal
+  }
+})
+
+
+test('a late first PUT followed by retry 412 never discards the pending receipt or resurrects a local deletion', async t => {
+  for (const readbackFails of [false, true]) await t.test(readbackFails ? 'post-retry readback would fail' : 'post-retry readback would succeed', async t => {
+    const f = await fixture(t)
+    f.local.playlists = playlists()
+    f.dav.seed({ playlists: playlists() })
+    assert.equal((await f.run('sync')).success, true)
+    f.local.playlists = playlists('A')
+    f.dav.seed({ playlists: playlists('B') })
+    let puts = 0
+    let firstBody
+    f.dav.control.beforeRequest = (req, res, body) => {
+      if (req.url !== f.dav.playlistFile) return
+      if (req.method === 'GET' && puts === 2 && readbackFails) {
+        res.writeHead(503).end()
+        return true
+      }
+      if (req.method !== 'PUT') return
+      if (++puts === 1) {
+        firstBody = body
+        req.socket.destroy()
+        return true
+      }
+      // The first request takes effect after the readback reported the old version.
+      f.dav.files.set(req.url, firstBody)
+      f.local.playlists = playlists()
+      res.writeHead(412).end()
+      return true
+    }
+    f.dav.requests.length = 0
+    const result = await f.run('sync')
+    assert.equal(result.error, 'network', JSON.stringify(result))
+    assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.playlistFile).map(req => req.method), ['GET', 'PUT', 'GET', 'PUT'])
+    assert.equal(puts, 2, 'never issue a third PUT')
+    assert.deepEqual(cloudPlaylistIds(f), ['B', 'A'])
+    const [pending] = Object.values(f.stores.get('webdav').playlistWrites)
+    assert.equal(pending?.confirmed, false)
+    f.dav.control.beforeRequest = null
+    assert.equal((await f.restart().runWebDAV('sync')).success, true)
+    assert.deepEqual(playlistIds(f.local.playlists), ['B'])
+    assert.deepEqual(cloudPlaylistIds(f), ['B'])
+  })
+})
+
+
+test('uncertain PUT readback is exactly one GET even if that GET temporarily fails', async t => {
+  const f = await fixture(t)
+  await f.run('sync')
+  f.local.playlists = playlists('updated')
+  let put = false
+  f.dav.requests.length = 0
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.url !== f.dav.playlistFile) return
+    if (req.method === 'PUT') { put = true; req.socket.destroy(); return true }
+    if (req.method === 'GET' && put) { res.writeHead(503).end(); return true }
+  }
+  assert.equal((await f.run('sync')).error, 'network')
+  assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.playlistFile).map(req => req.method), ['GET', 'PUT', 'GET'])
+  assert(Object.values(f.stores.get('webdav').playlistWrites).some(write => !write.confirmed))
+})
+
+test('ordinary backup PUT shares single readback and retry policy', async t => {
+  const f = await fixture(t, ['dislike'])
+  await f.run('sync')
+  f.local.dislike = 'new content'
+  f.dav.requests.length = 0
+  f.dav.control.beforeRequest = (req, res, body) => {
+    if (req.url !== f.dav.file || req.method !== 'PUT') return
+    f.dav.files.set(req.url, body)
+    req.socket.destroy()
+    return true
+  }
+  const result = await f.run('sync')
+  assert.equal(result.success, true)
+  assert.deepEqual(result.uploaded, ['dislike'])
+  assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.file).map(req => req.method), ['GET', 'PUT', 'GET'])
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.dislike, 'new content')
+})
+
+test('ordinary backup retry revalidates captured local content', async t => {
+  const f = await fixture(t, ['dislike'])
+  await f.run('sync')
+  f.local.dislike = 'new content'
+  f.dav.requests.length = 0
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.url !== f.dav.file || req.method !== 'PUT') return
+    f.local.dislike = 'newer content'
+    res.writeHead(503).end()
+    return true
+  }
+  assert.equal((await f.run('sync')).error, 'local_changed')
+  assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.file).map(req => req.method), ['GET', 'PUT', 'GET'])
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.dislike, 'Example')
+})
+
+test('playlist work counts: unchanged rounds skip extra song fingerprints; merged snapshots reuse their track hashes', async t => {
+  const f = await fixture(t)
+  f.local.playlists = playlists('base')
+  f.dav.seed({ playlists: playlists('base') })
+  assert.equal((await f.run('sync')).success, true)
+  Object.assign(f.work, { songHashes: 0, wholePlaylistHashes: 0, revisionReads: 0 })
+  f.storeWrites.length = 0
+  assert.equal((await f.run('sync')).success, true)
+  const unchanged = { ...f.work, recordWrites: f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult').length }
+  t.diagnostic('unchanged=' + JSON.stringify(unchanged))
+
+  f.local.playlists = playlists('base', 'A')
+  f.dav.seed({ playlists: playlists('base', 'B') })
+  Object.assign(f.work, { songHashes: 0, wholePlaylistHashes: 0, revisionReads: 0 })
+  f.storeWrites.length = 0
+  const result = await f.run('sync')
+  assert.equal(result.success, true)
+  assert.deepEqual(cloudPlaylistIds(f), ['base', 'B', 'A'])
+  assert.deepEqual(playlistIds(f.local.playlists), ['base', 'B', 'A'])
+  const merged = { ...f.work, recordWrites: f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult').length }
+  t.diagnostic('merged=' + JSON.stringify(merged))
+  assert.equal(unchanged.songHashes, 0)
+  assert.equal(unchanged.wholePlaylistHashes, 2)
+  assert.equal(unchanged.revisionReads, 0)
+  assert.equal(unchanged.recordWrites, 0)
+  assert(merged.songHashes <= 7, JSON.stringify(merged))
+})
+
+
+test('playlist work counts: confirmed unequal timestamps do not rehash the same 100 tracks', async t => {
+  const f = await fixture(t)
+  const tracks = Array.from({ length: 100 }, (_, i) => song(String(i)))
+  const list = locationUpdateTime => ({ ...playlists(), userList: [{ id: 'P', name: 'Shared', locationUpdateTime, list: tracks }] })
+  f.local.playlists = structuredClone(list(1))
+  f.dav.seed({ playlists: list(2) })
+  const cloudBefore = f.dav.files.get(f.dav.playlistFile)
+  const counts = []
+  for (const [i, run] of [f.run, f.run, f.restart().runWebDAV].entries()) {
+    Object.assign(f.work, { songHashes: 0, wholePlaylistHashes: 0, revisionReads: 0 })
+    f.storeWrites.length = 0
+    const result = await run('sync')
+    assert.equal(result.success, true)
+    assert.deepEqual(result.uploaded, [])
+    assert.deepEqual(result.downloaded, [])
+    assert.equal(f.dav.files.get(f.dav.playlistFile), cloudBefore)
+    assert.equal(f.local.playlists.userList[0].locationUpdateTime, 1)
+    counts.push(f.work.songHashes)
+    if (i > 0) {
+      assert.equal(f.work.revisionReads, 0)
+      assert.deepEqual(f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult'), [])
+    }
+  }
+  t.diagnostic('song hashes across first, repeated, restarted sync=' + JSON.stringify(counts))
+  assert.deepEqual(counts, [200, 0, 0])
+
+  // An upgraded baseline with no playlist snapshot still needs a logical comparison.
+  delete f.stores.get('webdav').playlistBases
+  f.work.songHashes = 0
+  assert.equal((await f.restart().runWebDAV('sync')).success, true)
+  assert.equal(f.work.songHashes, 200)
+
+  // A timestamp mismatch is not a reason to ignore actual edits or their ordering.
+  f.local.playlists.userList[0].list.reverse()
+  const updated = JSON.parse(cloudBefore)
+  updated.data.userList[0].name = 'Renamed on mobile'
+  f.dav.seedMobile(updated)
+  f.work.songHashes = 0
+  assert.equal((await f.run('sync')).success, true)
+  assert(f.work.songHashes > 0)
+  assert.equal(f.local.playlists.userList[0].name, 'Renamed on mobile')
+  assert.deepEqual(f.local.playlists.userList[0].list.map(item => item.id), tracks.map(item => item.id).reverse())
+  assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.userList, JSON.parse(JSON.stringify(f.local.playlists.userList)))
+})
+
+
+test('mixed ordinary upload checks settings after the awaited combined worker revision before retrying', async t => {
+  const f = await fixture(t, ['settings', 'dislike'])
+  f.settings['player.volume'] = 0.2
+  assert.equal((await f.run('sync')).success, true)
+  f.settings['player.volume'] = 0.5
+  f.local.dislike = 'new content'
+  const { dbService } = global.lx.worker
+  const revision = dbService.webdavRevision
+  let firstPut = false
+  let mixedRevision = false
+  dbService.webdavRevision = async selected => {
+    const value = await revision(selected)
+    if (firstPut && selected.includes('dislike')) {
+      f.settings['player.volume'] = 0.8
+      mixedRevision = selected.includes('settings')
+    }
+    return value
+  }
+  f.dav.requests.length = 0
+  f.dav.control.beforeRequest = (req, res) => {
+    if (req.url !== f.dav.file || req.method !== 'PUT') return
+    if (firstPut) return
+    firstPut = true
+    res.writeHead(503).end()
+    return true
+  }
+  assert.equal((await f.run('sync')).error, 'local_changed')
+  assert(mixedRevision, 'settings and dislike should be guarded by one worker revision request')
+  assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.file).map(req => req.method), ['GET', 'PUT', 'GET'])
+  const cloud = JSON.parse(f.dav.files.get(f.dav.file)).data
+  assert.equal(cloud.settings['player.volume'], 0.2)
+  assert.equal(cloud.dislike, 'Example')
+  assert.equal(f.settings['player.volume'], 0.8)
+  assert.equal(f.local.dislike, 'new content')
+})
+
+
+test('uncertain ordinary PUT holds old same-file downloads without blocking independent playlist restore', async t => {
+  for (const readbackFails of [false, true]) await t.test(readbackFails ? 'readback fails' : 'readback sees changed cloud', async t => {
+    const f = await fixture(t, ['playlists', 'settings', 'dislike'])
+    f.settings['player.volume'] = 0.2
+    f.local.dislike = 'base'
+    assert.equal((await f.run('sync')).success, true)
+    f.settings['player.volume'] = 0.5
+    const prior = JSON.parse(f.dav.files.get(f.dav.file)).data
+    f.dav.seed({ ...prior, dislike: 'prior-cloud', playlists: playlists('remote') })
+    let put = false
+    f.dav.requests.length = 0
+    f.dav.control.beforeRequest = (req, res) => {
+      if (req.url !== f.dav.file) return
+      if (req.method === 'PUT') {
+        put = true
+        f.dav.seed({ ...prior, dislike: 'current-cloud' })
+        req.socket.destroy()
+        return true
+      }
+      if (req.method === 'GET' && put && readbackFails) { res.writeHead(503).end(); return true }
+    }
+    const result = await f.run('sync')
+    assert.equal(result.error, readbackFails ? 'network' : 'remote_changed')
+    assert.deepEqual(result.downloaded, ['playlists'])
+    assert.deepEqual(f.dav.requests.filter(req => req.path === f.dav.file).map(req => req.method), ['GET', 'PUT', 'GET'])
+    assert.deepEqual(playlistIds(f.local.playlists), ['remote'])
+    assert.equal(f.local.dislike, 'base')
+    f.dav.control.beforeRequest = null
+    assert.equal((await f.run('sync')).success, true)
+    assert.equal(f.local.dislike, 'current-cloud')
+    assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.settings['player.volume'], 0.5)
+  })
 })
