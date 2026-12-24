@@ -1476,6 +1476,52 @@ test('playlist work counts: unchanged rounds skip extra song fingerprints; merge
 })
 
 
+test('playlist work counts: confirmed unequal timestamps do not rehash the same 100 tracks', async t => {
+  const f = await fixture(t)
+  const tracks = Array.from({ length: 100 }, (_, i) => song(String(i)))
+  const list = locationUpdateTime => ({ ...playlists(), userList: [{ id: 'P', name: 'Shared', locationUpdateTime, list: tracks }] })
+  f.local.playlists = structuredClone(list(1))
+  f.dav.seed({ playlists: list(2) })
+  const cloudBefore = f.dav.files.get(f.dav.playlistFile)
+  const counts = []
+  for (const [i, run] of [f.run, f.run, f.restart().runWebDAV].entries()) {
+    Object.assign(f.work, { songHashes: 0, wholePlaylistHashes: 0, revisionReads: 0 })
+    f.storeWrites.length = 0
+    const result = await run('sync')
+    assert.equal(result.success, true)
+    assert.deepEqual(result.uploaded, [])
+    assert.deepEqual(result.downloaded, [])
+    assert.equal(f.dav.files.get(f.dav.playlistFile), cloudBefore)
+    assert.equal(f.local.playlists.userList[0].locationUpdateTime, 1)
+    counts.push(f.work.songHashes)
+    if (i > 0) {
+      assert.equal(f.work.revisionReads, 0)
+      assert.deepEqual(f.storeWrites.filter(([store, key]) => store === 'webdav' && key !== 'lastResult'), [])
+    }
+  }
+  t.diagnostic('song hashes across first, repeated, restarted sync=' + JSON.stringify(counts))
+  assert.deepEqual(counts, [200, 0, 0])
+
+  // An upgraded baseline with no playlist snapshot still needs a logical comparison.
+  delete f.stores.get('webdav').playlistBases
+  f.work.songHashes = 0
+  assert.equal((await f.restart().runWebDAV('sync')).success, true)
+  assert.equal(f.work.songHashes, 200)
+
+  // A timestamp mismatch is not a reason to ignore actual edits or their ordering.
+  f.local.playlists.userList[0].list.reverse()
+  const updated = JSON.parse(cloudBefore)
+  updated.data.userList[0].name = 'Renamed on mobile'
+  f.dav.seedMobile(updated)
+  f.work.songHashes = 0
+  assert.equal((await f.run('sync')).success, true)
+  assert(f.work.songHashes > 0)
+  assert.equal(f.local.playlists.userList[0].name, 'Renamed on mobile')
+  assert.deepEqual(f.local.playlists.userList[0].list.map(item => item.id), tracks.map(item => item.id).reverse())
+  assert.deepEqual(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.userList, JSON.parse(JSON.stringify(f.local.playlists.userList)))
+})
+
+
 test('mixed ordinary upload checks settings after the awaited combined worker revision before retrying', async t => {
   const f = await fixture(t, ['settings', 'dislike'])
   f.settings['player.volume'] = 0.2

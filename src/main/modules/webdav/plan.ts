@@ -71,6 +71,10 @@ export const planPlaylists = ({
       if (recovered.action !== 'replan') return recovered
     }
     if (!remote) return
+    // Each side can have a different locationUpdateTime but already share the same playlist content.
+    if (!pending && !pendingConflict && !migrating && !containsPrivate &&
+      previous?.local === hashes.local && previous.remote === hashes.remote &&
+      base?.local === hashes.local && base.remote === hashes.remote) return
     if (equal(local, hashes.local, remote, hashes.remote)) return { action: 'complete' as const, playlists: local }
     if (base && direction === 'conflict') {
       return { action: 'merge' as const, ...mergePlaylists(base, local, remote, hash, choices, { local: localSnapshot().base, remote: remoteSnapshot()!.base }) }
