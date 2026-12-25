@@ -18,9 +18,11 @@ import { getWebDAVLastResult, readWebDAVSourceBackup, runWebDAV } from '@main/mo
 let selectModeListenr: ((mode: LX.Sync.ModeTypes[keyof LX.Sync.ModeTypes] | null) => void) | null = null
 
 export default () => {
-  mainHandle<LX.WebDAV.Request, LX.WebDAV.Result>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_action, async({ params }) => (
-    typeof params === 'string' ? runWebDAV(params) : runWebDAV(params.operation, params.operation === 'resolve' ? params.resolution : undefined, params.skipDownloadRestore)
-  ))
+  mainHandle<LX.WebDAV.Request, LX.WebDAV.Result>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_action, async({ params }) => {
+    if (typeof params === 'string') return runWebDAV(params)
+    if (params.operation === 'test') return runWebDAV('test', undefined, false, params.config)
+    return runWebDAV(params.operation, params.operation === 'resolve' ? params.resolution : undefined, params.skipDownloadRestore)
+  })
   mainHandle<LX.WebDAV.Result | null>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_last_result, async() => getWebDAVLastResult())
   mainHandle<string>(WIN_MAIN_RENDERER_EVENT_NAME.webdav_read_source_backup, async() => readWebDAVSourceBackup())
   mainHandle<LX.Sync.SyncServiceActions, any>(WIN_MAIN_RENDERER_EVENT_NAME.sync_action, async({ params: data }) => {

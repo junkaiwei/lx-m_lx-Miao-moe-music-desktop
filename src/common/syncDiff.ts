@@ -2,7 +2,7 @@ export const SYNC_DIFF_PLAYLIST_SCOPE = '歌单'
 export const SYNC_DIFF_SONG_ORDER = '歌曲顺序'
 export const SYNC_DIFF_ORDER_CHANGED = '顺序已改变'
 
-export interface SyncDifference { kind: 'added' | 'removed' | 'renamed' | 'changed', scope: string, before: string, after: string, scopeKind?: 'playlist', detailKind?: 'order' }
+export interface SyncDifference { kind: 'added' | 'removed' | 'renamed' | 'changed', scope: string, before: string, after: string, scopeKind?: 'playlist', detailKind?: 'order' | 'metadata' }
 export interface SyncDiff { changes: SyncDifference[], total: number }
 export const playlistDiff = (before: LX.Sync.List.ListData, after: LX.Sync.List.ListData): SyncDiff => {
   const all = (data: LX.Sync.List.ListData) => [{ id: 'default', name: '默认列表', list: data.defaultList }, { id: 'love', name: '我的收藏', list: data.loveList }, ...data.userList]

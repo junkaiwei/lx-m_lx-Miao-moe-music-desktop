@@ -16,8 +16,7 @@
         <base-input id="setting_sync_webdav_playlists_directory" v-model="form.playlistsDirectory" :disabled="disabled" placeholder="LX_Music" :auto-paste="false" />
       </div>
       <div class="p" :class="$style.buttons">
-        <base-btn min :disabled="disabled || !dirty" @click="saveConnection">{{ $t('setting__sync_webdav_save') }}</base-btn>
-        <base-btn min :disabled="disabled || !form.url.trim()" @click="run('test')">{{ $t('setting__sync_webdav_test') }}</base-btn>
+        <base-btn min :disabled="disabled || !form.url.trim()" @click="saveConnection()">{{ $t('setting__sync_webdav_test_save') }}</base-btn>
         <span v-if="dirty" class="small">{{ $t('setting__sync_webdav_unsaved') }}</span>
         <span v-else-if="saved" class="small">{{ $t('setting__sync_webdav_saved') }}</span>
       </div>
@@ -72,7 +71,7 @@
             <p>{{ $t('setting__sync_webdav_playlist_conflict_hint') }}</p>
             <p v-if="playlistRemaining" aria-live="polite">{{ $t('setting__sync_webdav_playlist_remaining', { count: playlistRemaining }) }}</p>
             <p v-if="playlistMergeSummaryText">{{ playlistMergeSummaryText }}</p>
-            <SyncDiffPanel :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="false" />
+            <SyncDiffPanel :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="preview?.diff?.changes.some(change => change.detailKind === 'metadata') === true" />
             <fieldset v-for="(conflict, index) in playlistConflicts" :key="conflict.id" :class="$style.conflictGroup" :disabled="webdav.busy">
               <legend>{{ conflict.title }} · {{ $t('setting__sync_webdav_playlist_kind_' + conflict.kind) }}</legend>
               <div :class="$style.conflictSides">
@@ -107,7 +106,7 @@
                 </template>
               </label>
             </div>
-            <SyncDiffPanel v-if="group[0] === 'playlists'" :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="preview?.diff?.changes.some(change => change.detailKind === 'order') === true" />
+            <SyncDiffPanel v-if="group[0] === 'playlists'" :diff="preview?.diff" :title="$t('setting__sync_webdav_diff_title')" :expanded="preview?.diff?.changes.some(change => change.detailKind === 'order' || change.detailKind === 'metadata') === true" />
           </fieldset>
         </div>
         <div :class="$style.conflictActions">
@@ -271,16 +270,20 @@ const resolveConflicts = async() => {
 }
 
 const saveConnection = async() => {
+  if (saving.value) return false
   saving.value = true
   saveError.value = ''
   try {
-    await updateSetting({
-      'sync.webdav.url': form.url.trim(),
-      'sync.webdav.username': form.username,
-      'sync.webdav.password': form.password,
-      'sync.webdav.directory': form.directory.trim(),
-      'sync.webdav.playlistsDirectory': form.playlistsDirectory.trim(),
-    })
+    const config = {
+      url: form.url.trim(),
+      username: form.username,
+      password: form.password,
+      directory: form.directory.trim(),
+      playlistsDirectory: form.playlistsDirectory.trim(),
+    }
+    const result = await runWebDAVAction('test', undefined, config)
+    if (!result?.success) return false
+    if (dirty.value) await updateSetting(Object.fromEntries(connectionKeys.map(key => [`sync.webdav.${key}`, config[key]])))
     saved.value = true
     return true
   } catch (error) {
@@ -319,7 +322,7 @@ const setInterval = (value: string) => {
   intervalInput.value = Math.max(1, Math.min(1440, Math.round(Number(value)) || 5))
   void updateOption('sync.webdav.interval', intervalInput.value)
 }
-const run = async(operation: 'test' | 'sync' | 'upload' | 'download') => {
+const run = async(operation: 'sync' | 'upload' | 'download') => {
   if (disabled.value) return
   if (operation == 'upload' || operation == 'download') {
     if (!await dialog.confirm({
@@ -328,7 +331,7 @@ const run = async(operation: 'test' | 'sync' | 'upload' | 'download') => {
       cancelButtonText: t('cancel_button_text'),
     })) return
   }
-  if (!await saveConnection()) return
+  if (dirty.value && !await saveConnection()) return
   const result = await runWebDAVAction(operation)
   if (operation === 'sync' && result && Object.keys(result.conflictSnapshot?.items ?? {}).length) await inspectConflicts()
 }
