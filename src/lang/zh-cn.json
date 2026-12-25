@@ -1476,5 +1476,12 @@
   "setting__mini_player_taskbar": "在任务栏显示迷你播放器",
   "setting__mini_player_lock_screen": "限制在屏幕内",
   "setting__mini_player_background_opacity": "背景不透明度：{num}%",
-  "setting__mini_player_background_opaque": "恢复不透明背景"
+  "setting__mini_player_background_opaque": "恢复不透明背景",
+  "setting__sync_webdav_ignore": "忽略",
+  "setting__sync_webdav_unignore": "取消忽略",
+  "setting__sync_webdav_ignored_count": "已忽略的设置 · {count} 项",
+  "setting__sync_webdav_ignore_scope": "应用于全部未忽略的系统设置",
+  "setting__sync_webdav_expand_settings": "展开全部",
+  "setting__sync_webdav_ignored_notice": "已忽略，仅本机生效",
+  "setting__sync_webdav_play_mode": "播放模式"
 }
