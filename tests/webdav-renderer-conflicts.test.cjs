@@ -405,8 +405,8 @@ test('renderer IPC request and actual main handler route explicit draft separate
   new Function('exports', 'rendererInvoke', 'WIN_MAIN_RENDERER_EVENT_NAME', code)(ipc, invoke, events)
   const draft = { url: 'https://draft.invalid', username: 'u', password: 'fixture-only', directory: 'primary', playlistsDirectory: 'mobile' }
   await ipc.runWebDAV('test', undefined, false, draft)
-  await ipc.runWebDAV('upload')
-  await ipc.runWebDAV('sync', undefined, true)
+  await ipc.runWebDAV('upload', undefined, false, draft)
+  await ipc.runWebDAV('sync', undefined, true, draft)
   assert.deepEqual(requests, [{ operation: 'test', config: draft }, 'upload', { operation: 'sync', skipDownloadRestore: true }])
   assert.deepEqual(mainCalls, [['test', undefined, false, draft], ['upload'], ['sync', undefined, true]])
 })
@@ -423,6 +423,8 @@ function scheduleFixture(appSetting, webdav, runWebDAVAction) {
   let sequence = 0
   const exports = {}
   let unmount
+  const listeners = new Map()
+  const navigator = { onLine: true }
   const dependencies = {
     '@common/utils/vueTools': { watch, onBeforeUnmount: fn => { unmount = fn } },
     '@renderer/store/setting': { appSetting },
@@ -430,7 +432,10 @@ function scheduleFixture(appSetting, webdav, runWebDAVAction) {
   }
   new Function('exports', 'require', 'setTimeout', 'clearTimeout', 'window', 'navigator', code)(
     exports, key => dependencies[key], (fn, delay) => { timers.set(++sequence, { fn, delay }); return sequence },
-    id => timers.delete(id), { addEventListener() {}, removeEventListener() {} }, { onLine: true },
+    id => timers.delete(id), {
+      addEventListener: (name, fn) => listeners.set(name, fn),
+      removeEventListener: name => listeners.delete(name),
+    }, navigator,
   )
   exports.default()()
   return {
@@ -440,6 +445,11 @@ function scheduleFixture(appSetting, webdav, runWebDAVAction) {
       const [id, timer] = timers.entries().next().value
       timers.delete(id)
       await timer.fn()
+    },
+    setOnline: online => {
+      const wasOnline = navigator.onLine
+      navigator.onLine = online
+      if (online && !wasOnline) listeners.get('online')?.()
     },
     unmount: () => unmount(),
   }
@@ -484,4 +494,90 @@ test('completed manual data operation cancels configuration-save auto trigger, t
   assert.deepEqual(delays(), [])
   unmount()
   assert.deepEqual(delays(), [])
+})
+
+
+test('automatic timer requeues when offline or busy, then waits for the operation completion to schedule the interval', async () => {
+  const { reactive } = require('vue')
+  const appSetting = reactive({
+    'sync.webdav.enable': true, 'sync.webdav.autoSync': true, 'sync.webdav.url': 'https://old.invalid', 'sync.webdav.interval': 5,
+  })
+  const webdav = reactive({ busy: false, operation: null })
+  let calls = 0, finish
+  const scheduler = scheduleFixture(appSetting, webdav, operation => {
+    assert.equal(operation, 'sync')
+    calls++
+    webdav.busy = true
+    webdav.operation = operation
+    return new Promise(resolve => { finish = () => {
+      webdav.busy = false
+      webdav.operation = null
+      resolve()
+    } })
+  })
+  try {
+    scheduler.setOnline(false)
+    await scheduler.fire()
+    assert.equal(calls, 0)
+    assert.deepEqual(scheduler.delays(), [300_000])
+    scheduler.setOnline(true)
+    assert.deepEqual(scheduler.delays(), [10_000])
+    webdav.busy = true
+    webdav.operation = 'test'
+    await scheduler.fire()
+    assert.equal(calls, 0)
+    assert.deepEqual(scheduler.delays(), [300_000])
+    webdav.busy = false
+    webdav.operation = null
+    assert.deepEqual(scheduler.delays(), [300_000])
+    const running = scheduler.fire()
+    assert.equal(calls, 1)
+    assert.deepEqual(scheduler.delays(), [])
+    finish()
+    await running
+    assert.deepEqual(scheduler.delays(), [300_000])
+  } finally { scheduler.unmount() }
+})
+
+test('configuration and online changes during auto sync coalesce on completion; unmount cancels future work', async () => {
+  const { reactive, nextTick } = require('vue')
+  const appSetting = reactive({
+    'sync.webdav.enable': true, 'sync.webdav.autoSync': true, 'sync.webdav.url': 'https://old.invalid', 'sync.webdav.interval': 5,
+  })
+  const webdav = reactive({ busy: false, operation: null })
+  let finish
+  const scheduler = scheduleFixture(appSetting, webdav, operation => {
+    webdav.busy = true
+    webdav.operation = operation
+    return new Promise(resolve => { finish = () => {
+      webdav.busy = false
+      webdav.operation = null
+      resolve()
+    } })
+  })
+  try {
+    const first = scheduler.fire()
+    appSetting['sync.webdav.interval'] = 7
+    await nextTick()
+    scheduler.setOnline(false)
+    scheduler.setOnline(true)
+    assert.deepEqual(scheduler.delays(), [10_000])
+    finish()
+    await first
+    assert.deepEqual(scheduler.delays(), [420_000])
+    for (const operation of ['inspect', 'resolve']) {
+      webdav.operation = operation
+      webdav.operation = null
+      assert.deepEqual(scheduler.delays(), [420_000])
+    }
+    const last = scheduler.fire()
+    scheduler.unmount()
+    finish()
+    await last
+    scheduler.setOnline(false)
+    scheduler.setOnline(true)
+    appSetting['sync.webdav.interval'] = 8
+    await nextTick()
+    assert.deepEqual(scheduler.delays(), [])
+  } finally { scheduler.unmount() }
 })
