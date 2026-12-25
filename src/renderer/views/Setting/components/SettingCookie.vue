@@ -31,7 +31,7 @@ dd(v-for="item in sources" :key="item.id" :data-setting-search="`setting__cookie
     .p
       textarea(
         :class="$style.cookieInput"
-        :value="item.id === 'tx' ? qqDraft ?? appSetting[item.settingKey] : appSetting[item.settingKey]"
+        :value="drafts[item.id] ?? appSetting[item.settingKey]"
         :placeholder="item.placeholder"
         rows="3"
         spellcheck="false"
@@ -64,7 +64,7 @@ import {
 } from '@renderer/utils/cookieManager'
 import { checkCookiePlaylists, syncAllPlaylists, syncCookiePlaylists } from '@renderer/utils/cookieSync'
 import { clearPlatformLoginState, loginPlatform, platformLoginStates } from '@renderer/store/platformLogin'
-import { loginStatus, qqLoginVersion, refreshLoginStatus } from '@renderer/store/loginStatus'
+import { loginStatus, qqLoginVersion, refreshLoginStatus, clearCookie } from '@renderer/store/loginStatus'
 
 export default {
   name: 'SettingCookie',
@@ -80,7 +80,7 @@ export default {
     ]
 
     const isValid = (id) => isCookieValid(id)
-    const qqDraft = ref()
+    const drafts = reactive({})
     const testStates = reactive({})
     const resetTest = (id) => {
       testStates[id] = { busy: false, tip: '', error: false }
@@ -114,43 +114,43 @@ export default {
 
     const cookieSaveTimers = new Map()
 
-    const saveCookie = (key, value) => {
+    const saveCookie = (item, value) => {
+      const key = item.settingKey
       const timer = cookieSaveTimers.get(key)
       if (timer) clearTimeout(timer)
+      cookieSaveTimers.delete(key)
+      // Deleting text to paste a new credential is not a logout.
+      if (!value.trim()) return
       cookieSaveTimers.set(key, setTimeout(() => {
         cookieSaveTimers.delete(key)
-        if (key !== 'cookie.tx') void updateSetting({ [key]: value.trim() })
-        else {
-          void updateSetting({ [key]: normalizeQQWebCookie(value) }).then(() => {
-            if (qqDraft.value === value) qqDraft.value = undefined
-          }, () => {})
-        }
+        const cookie = item.id === 'tx' ? normalizeQQWebCookie(value) : value.trim()
+        if (!cookie || !isCookieValid(item.id, cookie)) return
+        void updateSetting({ [key]: cookie }).then(() => {
+          if (drafts[item.id] === value) delete drafts[item.id]
+        }, () => {})
       }, 400))
     }
 
     const handleCookieChange = (id, value) => {
       const item = sources.find(s => s.id === id)
       if (!item) return
-      if (id === 'tx') qqDraft.value = value
-      else appSetting[item.settingKey] = value
+      drafts[id] = value
       clearPlatformLoginState(id)
       resetTest(id)
-      saveCookie(item.settingKey, value)
+      saveCookie(item, value)
     }
 
     const handleClear = async(id) => {
       const item = sources.find(s => s.id === id)
-      if (!item) return
       const timer = cookieSaveTimers.get(item.settingKey)
       if (timer) {
         clearTimeout(timer)
         cookieSaveTimers.delete(item.settingKey)
       }
-      if (id === 'tx') qqDraft.value = undefined
-      else appSetting[item.settingKey] = ''
+      await clearCookie(id)
+      delete drafts[id]
       clearPlatformLoginState(id)
       resetTest(id)
-      await updateSetting({ [item.settingKey]: '' })
       refreshLoginStatus()
     }
 
@@ -165,11 +165,13 @@ export default {
         if (timer) {
           clearTimeout(timer)
           cookieSaveTimers.delete(item.settingKey)
-          await updateSetting({ [item.settingKey]: item.id === 'tx' ? normalizeQQWebCookie(qqDraft.value ?? appSetting[item.settingKey]) : appSetting[item.settingKey].trim() })
-          if (item.id === 'tx') qqDraft.value = undefined
+          const draft = drafts[item.id]
+          if (draft?.trim() && isCookieValid(item.id, draft))
+            await updateSetting({ [item.settingKey]: item.id === 'tx' ? normalizeQQWebCookie(draft) : draft.trim() })
         }
         const loginResult = await loginPlatform(item.id, mode)
         if (!loginResult) return
+        delete drafts[item.id]
         resetTest(item.id)
 
         syncing.value = true
@@ -240,7 +242,7 @@ export default {
     return {
       appSetting,
       updateSetting,
-      qqDraft,
+      drafts,
       loginStatus,
       sources,
       isValid,
