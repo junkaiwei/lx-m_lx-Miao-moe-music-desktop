@@ -1,0 +1,34 @@
+name: LXM WebDAV 03 Windows test package
+on:
+  push:
+    branches: [ci/webdav-cross-device]
+permissions:
+  contents: read
+env:
+  IS_CI: 'true'
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 'c088c7235ff90e3801e7a1b632d0d45cf340516e'
+      - name: Verify source
+        shell: pwsh
+        run: |
+          $source = git rev-parse HEAD
+          if ($source -ne 'c088c7235ff90e3801e7a1b632d0d45cf340516e') { throw "Unexpected source commit" }
+          Write-Output "SOURCE_SHA: $source"
+      - name: Get npm cache directory
+        shell: pwsh
+        run: echo "NPM_CACHE=$(npm config get cache)" >> $env:GITHUB_ENV
+      - uses: ./.github/actions/setup
+        env:
+          NPM_CACHE: ${{ env.NPM_CACHE }}
+      - run: npm run build
+      - run: npm run pack:win:setup:x64
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build/*-x64-Setup.exe
+          archive: false
+          if-no-files-found: error
