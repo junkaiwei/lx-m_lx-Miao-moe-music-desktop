@@ -1,5 +1,4 @@
-import defaultSetting from '@common/defaultSetting'
-import { hash, isEmpty, filterIgnoredSettings, portableSettings } from './data'
+import { hash, isEmpty } from './data'
 import { buildPlaylistBase, mergePlaylists, playlistBaseDigest, type PlaylistBase } from './playlistMerge'
 import { recoverPlaylistWrite, type AppliedPlaylistWrite, type PendingPlaylistWrite, type PlaylistWrite } from './playlistRecovery'
 
@@ -9,7 +8,7 @@ type Lists = LX.Sync.List.ListData
 type Side = 'local' | 'remote'
 
 const sectionDirection = (operation: 'sync' | 'upload' | 'download', local: LX.WebDAV.Data, remote: LX.WebDAV.Data,
-  section: LX.WebDAV.Section, previous?: Baseline[LX.WebDAV.Section], pair?: Baseline[LX.WebDAV.Section], ignored: readonly string[] = [], changedScope = false): Direction => {
+  section: LX.WebDAV.Section, previous?: Baseline[LX.WebDAV.Section], pair?: Baseline[LX.WebDAV.Section], changedScope = false): Direction => {
   const localHash = pair?.local ?? hash(local[section])
   const remoteHash = pair?.remote ?? hash(remote[section])
   if (operation === 'download' && remote[section] === undefined) return 'missing'
@@ -21,10 +20,7 @@ const sectionDirection = (operation: 'sync' | 'upload' | 'download', local: LX.W
   }
   if (!previous) {
     if (remote[section] === undefined) return 'upload'
-    const empty = section === 'settings' && ignored.length
-      ? localHash === hash(filterIgnoredSettings(portableSettings(defaultSetting), ignored))
-      : isEmpty(section, local)
-    return empty ? 'download' : 'conflict'
+    return isEmpty(section, local) ? 'download' : 'conflict'
   }
   const localChanged = localHash !== previous.local
   const remoteChanged = remoteHash !== previous.remote
@@ -32,10 +28,10 @@ const sectionDirection = (operation: 'sync' | 'upload' | 'download', local: LX.W
   return localChanged ? 'upload' : remoteChanged ? 'download' : 'none'
 }
 
-export const planSync = (operation: 'sync' | 'upload' | 'download', local: LX.WebDAV.Data, remote: LX.WebDAV.Data, baseline: Baseline, sections: LX.WebDAV.Section[], hashes?: Baseline, ignored: readonly string[] = [], changedScope = false) => {
+export const planSync = (operation: 'sync' | 'upload' | 'download', local: LX.WebDAV.Data, remote: LX.WebDAV.Data, baseline: Baseline, sections: LX.WebDAV.Section[], hashes?: Baseline, changedScope = false) => {
   const result = { upload: [] as LX.WebDAV.Section[], download: [] as LX.WebDAV.Section[], conflicts: [] as LX.WebDAV.Section[], missing: [] as LX.WebDAV.Section[] }
   for (const section of sections) {
-    const direction = sectionDirection(operation, local, remote, section, baseline[section], hashes?.[section], ignored, changedScope)
+    const direction = sectionDirection(operation, local, remote, section, baseline[section], hashes?.[section], changedScope)
     if (direction !== 'equal' && direction !== 'none') result[direction === 'conflict' ? 'conflicts' : direction].push(section)
   }
   return result

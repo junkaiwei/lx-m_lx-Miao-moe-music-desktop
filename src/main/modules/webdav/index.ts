@@ -400,7 +400,7 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
         cached.hashes = primaryHashes
       }
       const hashes: Baseline = Object.fromEntries(sections.map(section => [section, { local: localHashes[section], remote: remoteHashes[section]! }]))
-      const plan = planSync(manual ? operation : 'sync', local, remoteData, previous, primarySections, hashes, ignored, changedScope)
+      const plan = planSync(manual ? operation : 'sync', local, remoteData, previous, primarySections, hashes, changedScope)
       const base = playlistBases[playlistTarget]
       const usableBase = base && base.local === previous.playlists?.local && base.remote === previous.playlists?.remote ? base : undefined
       const playlistVersion = () => hash([usableBase, playlistWrite, captured.appliedPlaylistWrite?.id])
@@ -734,7 +734,7 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
       function refreshConflict(section: LX.WebDAV.Section) {
         remoteHashes[section] = hash(remoteData[section])
         if (localHashes[section] !== remoteHashes[section] && (conflicts.has(section) ||
-          planSync('sync', local, remoteData, previous, [section], undefined, ignored, changedScope).conflicts.length)) {
+          planSync('sync', local, remoteData, previous, [section], undefined, changedScope).conflicts.length)) {
           conflicts.add(section)
           setPending(section, version(section))
         } else if (localHashes[section] === remoteHashes[section]) {
