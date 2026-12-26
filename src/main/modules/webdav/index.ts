@@ -380,8 +380,7 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
       const sections = selectedSections(settings)
       const primarySections = sections.filter(section => section !== 'playlists')
       if (sections.includes('playlists')) {
-        let remote = await createClient(mobile, playlistFile).read()
-        if (playlistFile === 'playlists.json' && remote.content == null) remote = await createClient(mobile, 'lists.json').read()
+        const remote = await createClient(mobile, playlistFile).read()
         if (remote.content != null) parseMobilePlaylists(remote.content)
       }
       if (primarySections.length) {
@@ -457,15 +456,12 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
         }
       }
       const localHashes = Object.fromEntries(sections.map(section => [section, hash(local[section])]))
-      const allowLegacy = !previous.playlists && !Object.values(baselines).some(base => base.playlists) && (!playlistWrite || (!playlistWrite.confirmed && playlistWrite.beforeRemoteMissing && !playlistWrite.retry))
       let mobileFile: RemoteFile | undefined
       let mobileParsed: ReturnType<typeof parseMobilePlaylists> | undefined
       if (syncPlaylists) {
         try {
           mobileFile = await mobileClient().read(verifyFresh || playlistWrite ? undefined : mobileCached?.remoteFile)
-          const source = playlistFile === 'playlists.json' && mobileFile.content == null && allowLegacy
-            ? await createClient(mobile, 'lists.json').read() : mobileFile
-          mobileParsed = mobileFile.unchanged && mobileCached ? mobileCached.parsed : source.content == null ? undefined : parseMobilePlaylists(source.content)
+          mobileParsed = mobileFile.unchanged && mobileCached ? mobileCached.parsed : mobileFile.content == null ? undefined : parseMobilePlaylists(mobileFile.content)
           mobileCached = mobileFile.content != null && mobileParsed ? {
             identity: mobileCacheIdentity, remoteFile: mobileFile, parsed: mobileParsed,
             hash: mobileFile.unchanged && mobileCached ? mobileCached.hash : hash(mobileParsed.playlists),
@@ -482,7 +478,8 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
       let normalized: LX.WebDAV.Data = {}
       let validated = new Set<LX.WebDAV.Section>()
       let legacyPlaylists: LX.Sync.List.ListData | undefined
-      const canReadLegacy = syncPlaylists && !mobileParsed && allowLegacy
+      const canReadLegacy = syncPlaylists && !mobileParsed && !previous.playlists && !Object.values(baselines).some(base => base.playlists) &&
+        (!playlistWrite || (!playlistWrite.confirmed && playlistWrite.beforeRemoteMissing && !playlistWrite.retry))
       const readPrimary = primarySections.length > 0 || canReadLegacy
       if (readPrimary) {
         try {
