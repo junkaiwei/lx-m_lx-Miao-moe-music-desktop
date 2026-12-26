@@ -1,22 +1,46 @@
 <template>
-  <material-modal :show="show" :bg-close="bgClose && !starting" :teleport="teleport" @close="handleClose">
+  <material-modal :show="show" :bg-close="bgClose && !starting && !restarting" :teleport="teleport" @close="handleClose">
     <main :class="$style.main">
-      <h2>{{ info.name }}<br>{{ info.singer }}</h2>
-      <p v-if="refreshingQuality" :class="$style.hint" role="status">{{ $t('loading') }}</p>
-      <base-btn v-for="quality in qualitys" :key="quality.type" :class="$style.btn" :disabled="starting || refreshingQuality" @click="handleClick(quality.type)">
-        {{ getTypeName(quality.type) }}{{ getQualitySizeLabel(quality) }}
-      </base-btn>
-      <p v-if="qualityLookupFailed" :class="$style.hint" role="status">{{ $t('download__quality_lookup_failed') }}</p>
-      <base-btn v-if="qualityLookupFailed" min :class="$style.btn" @click="refreshQuality(true)">{{ $t('reload') }}</base-btn>
+      <template v-if="duplicateTask">
+        <h2>{{ duplicateMode === 'notice' ? $t('download__duplicate_skip_title') : $t('download__duplicate_title') }}</h2>
+        <p :class="$style.hint" role="status">
+          <template v-if="duplicateMode === 'notice'">
+            {{ $t('download__duplicate_skip_desc', { name: info.name, quality: getTypeName(pendingQuality), setting: $t('setting__download_skip_exist_file') }) }}
+          </template>
+          <template v-else>
+            {{ $t('download__duplicate_desc', { name: info.name, quality: getTypeName(pendingQuality) }) }}
+          </template>
+        </p>
+        <template v-if="duplicateMode === 'notice'">
+          <base-btn :class="$style.btn" @click="cancelRedownload">{{ $t('download__duplicate_skip_ok') }}</base-btn>
+        </template>
+        <template v-else>
+          <base-btn :class="$style.btn" :disabled="restarting" @click="confirmRedownload(false)">{{ $t('download__redownload') }}</base-btn>
+          <base-btn :class="$style.btn" :disabled="restarting" @click="confirmRedownload(true)">{{ $t('download__redownload_rename') }}</base-btn>
+          <base-btn :class="$style.btn" :disabled="restarting" @click="cancelRedownload">{{ $t('btn_cancel') }}</base-btn>
+        </template>
+      </template>
+      <template v-else>
+        <h2>{{ info.name }}<br>{{ info.singer }}</h2>
+        <base-btn v-for="quality in qualitys" :key="quality.type" :class="$style.btn" :disabled="starting" @click="handleClick(quality.type)">
+          {{ getTypeName(quality.type) }}{{ getQualitySizeLabel(quality) }}
+        </base-btn>
+        <base-btn v-if="isQualityPending" :class="$style.btn" disabled>{{ $t('loading') }}</base-btn>
+        <p v-if="qualityLookupFailed" :class="$style.hint" role="status">{{ $t('download__quality_lookup_failed') }}</p>
+        <base-btn v-if="qualityLookupFailed" min :class="$style.btn" @click="refreshQuality(true)">{{ $t('reload') }}</base-btn>
+      </template>
     </main>
   </material-modal>
 </template>
 
 <script>
 import { qualityList } from '@renderer/store'
-import { createDownloadTasks } from '@renderer/store/download/action'
+import { appSetting } from '@renderer/store/setting'
+import { createDownloadTasks, findDownloadTask, redownloadDownloadTask } from '@renderer/store/download/action'
 import { toNewMusicInfo, toOldMusicInfo } from '@renderer/utils'
 import musicSdk from '@renderer/utils/musicSdk'
+import { fetchAndApplyDetailedQuality } from '@renderer/utils/musicSdk/wy/musicDetail'
+import { recordDetailedQuality } from '@renderer/core/music/qualityProbe'
 import { getMusicUrl as getStoredMusicUrl } from '@renderer/utils/ipc'
 import { getAudioFileSize } from '@renderer/utils/request'
 import { awaitRequest, getRequestSignal, withRequestDeadline } from '@renderer/utils/requestContext'
@@ -59,12 +83,18 @@ export default {
   data() {
     return {
       starting: false,
+      restarting: false,
       refreshingQuality: false,
       qualityLookupFailed: false,
       resolvedMusicInfo: null,
       qualityLookupController: null,
       qualitySizes: {},
       qualitySizeLoading: {},
+      // 命中的重复下载任务；非空时弹窗顶部展示“是否重新下载”
+      duplicateTask: null,
+      pendingQuality: null,
+      // ask：允许覆盖重下；notice：开启了跳过同名文件，只说明已下载过
+      duplicateMode: 'ask',
     }
   },
   computed: {
@@ -74,18 +104,26 @@ export default {
     sourceQualityList() {
       return this.qualityList[this.info.source] || []
     },
+    isQualityPending() {
+      // 正在查询/补全音质时，未确认的高档位先不展示，留一个加载占位
+      return this.refreshingQuality
+    },
     qualitys() {
       // eslint-disable-next-line @typescript-eslint/unbound-method
-      return getDownloadQualityOptions(this.info, this.sourceQualityList).map(quality => ({
+      const options = getDownloadQualityOptions(this.info, this.sourceQualityList).map(quality => ({
         ...quality,
         size: quality.size || this.qualitySizes[quality.type] || null,
       }))
+      return this.isQualityPending ? options.filter(quality => !isExtraDownloadQuality(quality.type)) : options
     },
   },
   watch: {
     show: {
       immediate: true,
       handler(show) {
+        this.duplicateTask = null
+        this.pendingQuality = null
+        this.duplicateMode = 'ask'
         if (show) void this.refreshQuality()
         else this.cancelQualityLookup()
       },
@@ -116,6 +154,7 @@ export default {
       if (!this.show || !musicInfo) return
       const controller = new AbortController()
       this.qualityLookupController = controller
+      let resolved = musicInfo
       if (shouldRefreshDownloadQuality(musicInfo, this.sourceQualityList, this.listId || this.resolveQualityFromSearch)) {
         const searchSource = musicSdk[musicInfo.source]?.musicSearch
         const search = searchSource?.search
@@ -133,7 +172,7 @@ export default {
               return info
             }, controller.signal)
             if (this.qualityLookupController !== controller || !this.show) return
-            this.resolvedMusicInfo = matchedInfo
+            resolved = matchedInfo
             if (matchedInfo === musicInfo) this.qualityLookupFailed = true
           } catch {
             if (this.qualityLookupController === controller && !controller.signal.aborted) this.qualityLookupFailed = true
@@ -142,7 +181,17 @@ export default {
           }
         }
       }
-      if (this.qualityLookupController === controller && this.show) void this.refreshExtendedSizes(controller)
+      // 网易云官方详情接口直接给出 master/atmos/hires 的字节数，比逐档 HEAD 探测稳定
+      if (resolved.source === 'wy' && !resolved.meta?._full) {
+        const baseInfo = resolved
+        if (this.qualityLookupController === controller) this.refreshingQuality = true
+        resolved = await fetchAndApplyDetailedQuality(baseInfo).catch(() => baseInfo)
+        if (this.qualityLookupController === controller) this.refreshingQuality = false
+      }
+      if (this.qualityLookupController !== controller || !this.show) return
+      this.resolvedMusicInfo = resolved
+      recordDetailedQuality(resolved)
+      void this.refreshExtendedSizes(controller)
     },
     async refreshExtendedSizes(controller) {
       const musicInfo = this.info
@@ -176,15 +225,41 @@ export default {
       return ` - ${this.$t(this.qualitySizeLoading[quality.type] ? 'loading' : 'download__size_unknown')}`
     },
     async handleClick(quality) {
-      if (this.starting || this.refreshingQuality) return
+      if (this.starting) return
+      // 同一首歌同一音质已在下载列表时，先让用户确认是否覆盖重下
+      const duplicate = findDownloadTask(this.info, quality)
+      if (duplicate) {
+        this.pendingQuality = quality
+        this.duplicateTask = duplicate
+        // 开启「跳过同名文件」时不会重新下载，只提示已下载过
+        this.duplicateMode = appSetting['download.skipExistFile'] ? 'notice' : 'ask'
+        return
+      }
+      await this.startDownload(quality)
+    },
+    async startDownload(quality) {
       this.starting = true
       try {
         const musicInfo = JSON.parse(JSON.stringify(this.info))
         if (await createDownloadTasks([musicInfo], quality, this.listId)) this.$emit('update:show', false)
       } finally { this.starting = false }
     },
+    cancelRedownload() {
+      if (this.restarting) return
+      this.duplicateTask = null
+      this.pendingQuality = null
+      this.duplicateMode = 'ask'
+    },
+    async confirmRedownload(rename = false) {
+      if (this.restarting || !this.duplicateTask) return
+      this.restarting = true
+      try {
+        if (await redownloadDownloadTask(this.duplicateTask, { rename })) this.$emit('update:show', false)
+      } finally { this.restarting = false }
+    },
     handleClose() {
-      if (!this.starting) this.$emit('update:show', false)
+      if (this.starting || this.restarting) return
+      this.$emit('update:show', false)
     },
     getTypeName(quality) {
       switch (quality) {

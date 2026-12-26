@@ -48,6 +48,17 @@ export const getWebDAVLastResult = (): LX.WebDAV.Result | null => {
   } catch { return result }
 }
 
+const backupLocal = async(data: LX.WebDAV.Data) => {
+  const name = 'webdav-local-backup'
+  const latest = getStore(name)
+  if (latest.get('updatedAt')) {
+    const previous = getStore(name + '-1')
+    if (previous.get('updatedAt')) await getStore(name + '-2').override(previous.snapshot())
+    await previous.override(latest.snapshot())
+  }
+  await latest.override({ type: 'lx-music-webdav', version: 1, updatedAt: Date.now(), data })
+}
+
 const applyLocal = async(data: LX.WebDAV.Data, sections: LX.WebDAV.Section[], revision: string, checkSettings: () => void, localPlaylists?: Lists, playlistWrite?: AppliedPlaylistWrite & { target: string }) => withStoreExclusive(async() => {
   checkSettings()
   const restoreData = data.playlists && localPlaylists ? { ...data, playlists: retainPrivatePlaylists(data.playlists, localPlaylists) } : data
@@ -171,7 +182,8 @@ const recordError = (result: LX.WebDAV.Result, error: unknown, sections?: LX.Web
   result.sections = known ? error.sections ?? sections : sections
   if (known) {
     result.statusCode = error.statusCode
-    if (error.cause) result.diagnostic = errorForTransport(error.cause).message
+    if (error.request) result.request = error.request
+    else if (error.cause) result.diagnostic = errorForTransport(error.cause).message
   } else result.diagnostic = errorForTransport(error).message
 }
 
@@ -187,6 +199,18 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
     if (operation === 'test') {
       if (selectedSections(settings).some(section => section !== 'playlists') || !settings['sync.webdav.playlists']) await client.test()
       if (settings['sync.webdav.playlists']) await mobileClient.test()
+      const sections = selectedSections(settings)
+      const primarySections = sections.filter(section => section !== 'playlists')
+      let mobile: RemoteFile | undefined
+      if (sections.includes('playlists')) {
+        mobile = await mobileClient.read()
+        if (mobile.content == null) mobile = await createClient(connection(settings, settings['sync.webdav.playlistsDirectory']), 'lists.json').read()
+        if (mobile.content != null) parseMobilePlaylists(mobile.content)
+      }
+      if (primarySections.length || mobile?.content === null) {
+        const remote = await client.read()
+        if (remote.content != null) validateData(parseSnapshot(remote.content).data, mobile?.content === null ? sections : primarySections)
+      }
     } else {
       let sections = selectedSections(settings)
       const configuredSections = sections
@@ -243,13 +267,16 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
       validateData(sharedRaw, sections)
       const local = normalizeData(sharedRaw, sections)
       const localHashes = Object.fromEntries(sections.map(section => [section, hash(local[section])]))
+      const allowLegacy = !previous.playlists && (!playlistWrite || (!playlistWrite.confirmed && playlistWrite.beforeRemoteMissing && !playlistWrite.retry))
       let mobileFile: RemoteFile | undefined
       let mobileParsed: ReturnType<typeof parseMobilePlaylists> | undefined
       if (syncPlaylists) {
         try {
           mobileFile = await mobileClient.read(verifyFresh || playlistWrite ? undefined : mobileCached?.remoteFile)
-          mobileParsed = mobileFile.unchanged && mobileCached ? mobileCached.parsed : mobileFile.content == null ? undefined : parseMobilePlaylists(mobileFile.content)
-          mobileCached = mobileParsed ? { identity: mobileCacheIdentity, remoteFile: mobileFile, parsed: mobileParsed } : undefined
+          const source = mobileFile.content == null && allowLegacy
+            ? await createClient(connection(settings, settings['sync.webdav.playlistsDirectory']), 'lists.json').read() : mobileFile
+          mobileParsed = mobileFile.unchanged && mobileCached ? mobileCached.parsed : source.content == null ? undefined : parseMobilePlaylists(source.content)
+          mobileCached = mobileFile.content != null && mobileParsed ? { identity: mobileCacheIdentity, remoteFile: mobileFile, parsed: mobileParsed } : undefined
         } catch (error) {
           mobileCached = undefined
           if (manual) throw error
@@ -262,7 +289,7 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
       let normalized: LX.WebDAV.Data = {}
       let validated = new Set<LX.WebDAV.Section>()
       let legacyPlaylists: LX.Sync.List.ListData | undefined
-      const canReadLegacy = syncPlaylists && !mobileParsed && !previous.playlists && (!playlistWrite || (!playlistWrite.confirmed && playlistWrite.beforeRemoteMissing && !playlistWrite.retry))
+      const canReadLegacy = syncPlaylists && !mobileParsed && allowLegacy
       const readPrimary = primarySections.length > 0 || canReadLegacy
       if (readPrimary) {
         try {
@@ -315,7 +342,7 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
         operation, local: local.playlists, remote: remoteData.playlists, hashes: hashes.playlists!,
         previous: previous.playlists, base: usableBase, pending: playlistWrite,
         pendingConflict: !!pending[playlistTarget]?.playlists, applied: captured.appliedPlaylistWrite,
-        migrating: !mobileParsed && remoteData.playlists !== undefined, containsPrivate: mobileParsed?.containsPrivate === true,
+        migrating: mobileFile?.content == null && remoteData.playlists !== undefined, containsPrivate: mobileParsed?.containsPrivate === true,
       }) : undefined
       if (playlist?.missing) plan.missing.unshift('playlists')
       if (plan.missing.length) throw new WebDAVError('missing_sections', plan.missing)
@@ -601,7 +628,7 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
         }
         const restoreSections = playlistApply ? [...download, 'playlists' as const] : download
         if (restoreSections.length) {
-          await getStore('webdav-local-backup').override({ type: 'lx-music-webdav', version: 1, updatedAt: Date.now(), data: Object.fromEntries(restoreSections.map(section => [section, section === 'settings' ? local.settings : raw[section]])) })
+          await backupLocal(Object.fromEntries(restoreSections.map(section => [section, section === 'settings' ? local.settings : raw[section]])))
           const groups = independent
             ? [restoreSections.filter(isDownloadSection), ...restoreSections.filter(section => !isDownloadSection(section)).map(section => [section])]
             : [restoreSections]

@@ -125,7 +125,7 @@ import { formatError, getErrorInfo } from '@common/utils/errorMessage'
 import { computed, reactive, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 import { readWebDAVSourceBackup, updateSetting } from '@renderer/utils/ipc'
-import { webdav, runWebDAVAction, buildWebDAVResolution } from '@renderer/store/webdav'
+import { webdav, runWebDAVAction, buildWebDAVResolution, webdavErrorMessage } from '@renderer/store/webdav'
 import { useI18n } from '@renderer/plugins/i18n'
 import { dialog } from '@renderer/plugins/Dialog'
 import { importWebDAVSourceBackup } from '@renderer/core/customSourceImport'
@@ -161,12 +161,12 @@ const describeError = (result: LX.WebDAV.Result) => {
   if ((result.error === 'local_changed' || result.error === 'remote_changed') && result.sections?.length === 1 && result.sections[0] === 'playlists') {
     return t('setting__sync_webdav_playlist_changed')
   }
-  const message = t(`setting__sync_webdav_error_${result.error ?? 'local_error'}`)
+  const message = webdavErrorMessage(result)
   if (result.diagnostic) return formatError(result.diagnostic, message, 'WEBDAV_LOCAL_ERROR')
   return formatError({ code: result.statusCode ? `HTTP_${result.statusCode}` : `WEBDAV_${(result.error ?? 'local_error').toUpperCase()}`, message }, result.sections?.length ? sectionNames(result.sections) : '')
 }
 const describeFailures = (result: LX.WebDAV.Result) => result.failures?.length ? result.failures.map(({ sections, error }) => describeError({
-  ...result, sections, error, diagnostic: undefined, statusCode: undefined,
+  ...result, sections, error, diagnostic: undefined, statusCode: undefined, request: undefined,
 })).join('\n') : undefined
 const pendingCount = computed(() => Object.keys(webdav.pending?.items ?? {}).length)
 const statusText = computed(() => {

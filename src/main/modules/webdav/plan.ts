@@ -2,6 +2,21 @@ import { hash, isEmpty } from './data'
 import { buildPlaylistBase, mergePlaylists, playlistBaseDigest, type PlaylistBase } from './playlistMerge'
 import { recoverPlaylistWrite, type AppliedPlaylistWrite, type PendingPlaylistWrite, type PlaylistWrite } from './playlistRecovery'
 
+// A Walnut scheduled backup can replace the whole cloud file without first
+// reading desktop edits. Its timestamp can be newer even when its songs are older.
+const removesPlaylistsOrSongs = (local: LX.Sync.List.ListData, remote: LX.Sync.List.ListData) => {
+  const losesSongs = (before: LX.Music.MusicInfo[], after: LX.Music.MusicInfo[]) => {
+    const ids = new Set(after.map(song => song.id))
+    return before.some(song => !ids.has(song.id))
+  }
+  if (losesSongs(local.defaultList, remote.defaultList) || losesSongs(local.loveList, remote.loveList)) return true
+  const incoming = new Map(remote.userList.map(list => [list.id, list.list]))
+  return local.userList.some(list => {
+    const next = incoming.get(list.id)
+    return !next || losesSongs(list.list, next)
+  })
+}
+
 export type Baseline = Partial<Record<LX.WebDAV.Section, { local: string, remote: string }>>
 type Direction = 'upload' | 'download' | 'conflict' | 'missing' | 'equal' | 'none'
 type Lists = LX.Sync.List.ListData
@@ -88,7 +103,8 @@ export const planPlaylists = ({
       local: '保留本机歌单，覆盖云端', remote: '使用当前云端歌单，覆盖本机',
     }] : undefined
   const conflict = decision ? !!details || decision.action === 'review' :
-    direction === 'conflict' || (!manual && pendingConflict && hashes.local !== hashes.remote)
+    direction === 'conflict' || (!manual && pendingConflict && hashes.local !== hashes.remote) ||
+    (!manual && !base && direction === 'download' && !!remote && removesPlaylistsOrSongs(local, remote))
 
   const execution = (side: Direction, merged?: Lists, isMerge = false, ancestor?: PlaylistWrite): PlaylistExecution | undefined => {
     const content = merged ?? (side === 'upload' ? local : remote)

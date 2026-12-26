@@ -91,6 +91,8 @@ dd
     base-checkbox.gap-left(
       v-for="item in controlBtnPositionList" :id="`setting_basic_control_btn_position_${item.id}`" :key="item.id"
       name="setting_basic_control_btn_position" need :model-value="appSetting['common.controlBtnPosition']" :value="item.id" :label="item.name" @update:model-value="updateSetting({'common.controlBtnPosition': $event})")
+  p.p.gap-top(v-if="isMacosTitleBar" role="note" style="color: var(--color-500); font-size: 12px; line-height: 1.6;")
+    | {{ $t('setting__basic_control_btn_position_override_hint') }}
 dd
   h3#basic_playbar_progress_style {{ $t('setting__basic_playbar_progress_style') }}
   div.setting-options
@@ -131,6 +133,7 @@ import UserApiModal from './UserApiModal.vue'
 import QualityCheckModal from './QualityCheckModal.vue'
 import SettingFonts from './SettingFonts.vue'
 import { appSetting, updateSetting } from '@renderer/store/setting'
+import { useWindowControls } from '@renderer/components/layout/useWindowControls'
 import { getThemes, applyTheme, findTheme, buildBgUrl } from '@renderer/store/utils'
 
 export default {
@@ -399,6 +402,7 @@ export default {
         { id: 'right', name: t('setting__basic_control_btn_position_right') },
       ]
     })
+    const { isMacosTitleBar } = useWindowControls()
 
     const fontSizeList = computed(() => {
       return [
@@ -436,6 +440,7 @@ export default {
       langList,
       sourceNameTypes,
       controlBtnPositionList,
+      isMacosTitleBar,
       toggleTheme,
       themeId,
       handleRefreshTheme,

@@ -69,7 +69,7 @@ const validPlaylists = (value: unknown): value is LX.Sync.List.ListData => {
 // Compare the same representation so a restart does not look like a playlist edit.
 const normalizeTracks = (list: LX.Music.MusicInfo[]): LX.Music.MusicInfo[] =>
   list.map(({ id, name, singer, source, interval, meta }) => {
-    const track = { id, name, singer, source, interval, meta }
+    const track = { id, name, singer, source, interval: interval ?? null, meta }
     return track as LX.Music.MusicInfo
   })
 

@@ -452,6 +452,49 @@ export const createDownloadTasks = async(list: LX.Music.MusicInfoOnline[], quali
 }
 
 /**
+ * 查找同一首歌、同一音质已有的下载任务，用于重复下载提示
+ * @param musicInfo 要下载的歌曲
+ * @param quality 要下载的音质
+ */
+export const findDownloadTask = (musicInfo: LX.Music.MusicInfoOnline, quality: LX.Quality): LX.Download.ListItem | null => downloadList.find(task =>
+  task.metadata.musicInfo.id === musicInfo.id && task.metadata.quality === quality,
+) ?? null
+
+/**
+ * 重新下载已有任务：清空旧进度与旧链接后重新排队。
+ * 默认复用原文件名覆盖写入；`rename` 为新文件时不再复用旧路径，
+ * 由下载器重新分配文件名（原文件存在时自动变成 `xxx (1)`）。
+ * @param task 要重新下载的任务
+ * @param options.rename 是否另存为新文件
+ */
+export const redownloadDownloadTask = async(task: LX.Download.ListItem, options?: { rename?: boolean }): Promise<boolean> => {
+  if (checkDownloadSyncLock()) return false
+  // 弹窗打开期间任务可能已被移除
+  if (!downloadList.includes(task)) return false
+  downloadMutations++
+  try {
+    if (runingTask.has(task.id) || task.status == DOWNLOAD_STATUS.RUN) await stopRun(task)
+    await stopping.get(task.id)
+    task.audioDownloaded = false
+    task.isComplate = false
+    task.downloaded = 0
+    task.total = 0
+    task.writeQueue = 0
+    task.progress = 0
+    task.speed = ''
+    task.failure = undefined
+    // 丢弃缓存的直链，让任务重新向音源要一次地址
+    task.metadata = markRaw(options?.rename
+      ? { ...task.metadata, url: null, filePath: '', fileAllocated: false }
+      : { ...task.metadata, url: null })
+    setStatus(task, DOWNLOAD_STATUS.WAITING)
+    throttleUpdateTask([task])
+    void checkStartTask()
+    return true
+  } finally { downloadMutations-- }
+}
+
+/**
  * 开始下载任务
  * @param list
  */
