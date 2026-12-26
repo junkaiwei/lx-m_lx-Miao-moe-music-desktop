@@ -21,6 +21,7 @@ const detailLabel = (change: SyncDifference, side: 'before' | 'after') => {
   const value = change[side]
   if (!value) return '—'
   if (change.detailKind === 'order') return side === 'before' ? t('sync_diff__song_order') : t('sync_diff__order_changed')
+  if (change.detailKind === 'metadata') return t('sync_diff__metadata_changed')
   return value
 }
 </script>
