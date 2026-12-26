@@ -12,12 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 'c088c7235ff90e3801e7a1b632d0d45cf340516e'
+          ref: '30fa98a8c30a1eda01c37c30b1775eb8d7287ab1'
       - name: Verify source
         shell: pwsh
         run: |
           $source = git rev-parse HEAD
-          if ($source -ne 'c088c7235ff90e3801e7a1b632d0d45cf340516e') { throw "Unexpected source commit" }
+          if ($source -ne '30fa98a8c30a1eda01c37c30b1775eb8d7287ab1') { throw "Unexpected source commit" }
           Write-Output "SOURCE_SHA: $source"
       - name: Get npm cache directory
         shell: pwsh
