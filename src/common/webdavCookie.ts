@@ -120,13 +120,13 @@ export const chooseCookieDirection = (L: CookieSide, R: CookieSide, lHash: strin
   }
   const l = cookieSelectable(L), r = cookieSelectable(R)
   if (l && r && !same) return 'conflict'
+  if (l && r && renewal?.after === lHash && (rHash === renewal.before || rHash === renewal.observedRemote ||
+      (renewal.observedRemote === undefined && previous?.remote === rHash))) return 'upload'
   if (mode === 'upload') return l ? 'upload' : 'hold'
   if (mode === 'download') return r ? 'download' : 'hold'
   if (!l && !r) return 'hold'
   if (!l || !r) return l ? 'upload' : 'download'
   if (L.kind !== 'cookie' || R.kind !== 'cookie') return 'hold'
-  if (renewal?.after === lHash && (rHash === renewal.before || rHash === renewal.observedRemote ||
-      (renewal.observedRemote === undefined && previous?.remote === rHash))) return 'upload'
   if (L.expiresAt && R.expiresAt && L.expiresAt !== R.expiresAt) return L.expiresAt > R.expiresAt ? 'upload' : 'download'
   if (previous?.remote === rHash && previous.local !== lHash) return 'upload'
   return 'download'

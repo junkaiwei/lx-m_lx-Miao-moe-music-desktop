@@ -466,11 +466,17 @@ export const syncMobileSources = async({ client, target, confirmTarget, operatio
     const built = buildWebDAVSourceDownload(local, final!, finalPairs!)
     nextMapping = built.mapping
     if (built.data !== local.backup) {
+      const { applySyncedSources } = await import('../userApi/index')
+      const selected = global.lx.appSetting['common.apiSource']
+      await getStore('webdav-local-backup').update(previous => ({
+        ...previous, type: 'lx-music-webdav', version: 1, updatedAt: Date.now(),
+        data: { ...previous.data, userApis: { ...snapshot.data, selected } },
+      }))
+      await checkLocal()
       if (receipt && (upload || recovered)) {
         receipt = { ...receipt, applying: true }
         await save({ ...record, pending: receipt })
       }
-      const { applySyncedSources } = await import('../userApi/index')
       await applySyncedSources(snapshot, built.data, isCurrent)
       result.downloaded = true
     }

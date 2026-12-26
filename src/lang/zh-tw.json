@@ -304,6 +304,7 @@
   "setting__sync_webdav_error_too_large": "同步檔案超過 32 MB 限制，請減少同步內容。",
   "setting__sync_webdav_error_redirect": "伺服器重新導向至其他站點或發生循環，請填寫最終的 WebDAV 位址。",
   "setting__sync_webdav_error_conflict": "以下項目兩端存在不同修改。請先選擇上傳或下載解決衝突：",
+  "setting__sync_webdav_error_cookie_direction": "需要反方向同步，已跳過並保留兩端登入狀態。",
   "setting__sync_webdav_error_remote_changed": "雲端資料剛被其他裝置修改，本次寫入已停止，請重新同步。",
   "setting__sync_webdav_error_local_changed": "同步期間本機資料或設定發生變更，請重新同步。",
   "setting__sync_webdav_error_missing_remote": "雲端尚無同步資料，請先從有資料的裝置上傳。",

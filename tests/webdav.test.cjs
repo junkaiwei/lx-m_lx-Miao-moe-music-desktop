@@ -2028,3 +2028,20 @@ test('shared source and Cookie routes execute without database work, independent
   assert.equal((await f.run('sync')).error,'empty_selection')
   assert.equal(f.dav.requests.length,2)
 })
+
+test('manual Cookie direction skip is reported with exact platforms even when another platform uploads', async t => {
+  const f=await fixture(t, [], {adapters:{
+    './mobileCookies': {getCookieConflicts:()=>[], syncCookieFile:async({mode})=>{
+      assert.equal(mode,'upload')
+      return {uploaded:true,downloaded:false,failed:false,conflicts:[],skipped:['wy']}
+    }},
+  }})
+  f.settings['sync.webdav.cookies']=true
+  const result=await f.run('upload')
+  assert.equal(result.success,false)
+  assert.deepEqual(result.uploaded,['cookies'])
+  assert.deepEqual(result.downloaded,[])
+  assert.equal(result.error,'cookie_direction')
+  assert.deepEqual(result.cookieSkipped,['wy'])
+  assert.deepEqual(result.failures,[{sections:['cookies'],error:'cookie_direction'}])
+})

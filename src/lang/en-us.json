@@ -304,6 +304,7 @@
   "setting__sync_webdav_error_too_large": "The sync file exceeds the 32 MB limit. Reduce the selected data.",
   "setting__sync_webdav_error_redirect": "The server redirects to another origin or loops. Enter the final WebDAV URL.",
   "setting__sync_webdav_error_conflict": "These categories differ on both devices. Choose upload or download to resolve:",
+  "setting__sync_webdav_error_cookie_direction": "Sync is needed in the opposite direction. Skipped; both login states were kept.",
   "setting__sync_webdav_error_remote_changed": "Another device just changed the cloud data. The write was stopped; sync again.",
   "setting__sync_webdav_error_local_changed": "Local data or configuration changed during sync. Please sync again.",
   "setting__sync_webdav_error_missing_remote": "No cloud data found. Upload from a device with data first.",

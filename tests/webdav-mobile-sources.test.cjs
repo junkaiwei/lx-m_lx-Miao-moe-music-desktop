@@ -29,6 +29,7 @@ const fixture = async(t, localRows = [], current = '') => {
   t.after(() => { global.lx = previousGlobal })
   const stores = new Map([['userApi', { userApis: localRows.map(stored) }]])
   const writes = []
+  const failure = { backup: false }
   const getStore = name => {
     if (!stores.has(name)) stores.set(name, {})
     return {
@@ -36,6 +37,7 @@ const fixture = async(t, localRows = [], current = '') => {
       get: key => structuredClone(stores.get(name)[key]),
       set: async(key, value) => { stores.get(name)[key] = structuredClone(value) },
       update: async change => {
+        if (name === 'webdav-local-backup' && failure.backup) throw new Error('backup failed')
         stores.set(name, structuredClone(change(structuredClone(stores.get(name)))))
         writes.push(name)
       },
@@ -66,7 +68,7 @@ const fixture = async(t, localRows = [], current = '') => {
   const read = () => JSON.parse(dav.files.get(file))
   const local = async() => Promise.all(getUserApis().map(async row => ({ ...row, script: await getScript(row.id) })))
   const run = (options = {}) => syncMobileSources({ client, target: 'a'.repeat(64), operation: 'sync', isCurrent: () => true, ...options })
-  return { dav, stores, writes, events, settings, seed, read, local, run, client, file, importApi, removeApi }
+  return { dav, stores, writes, events, settings, seed, read, local, run, client, file, importApi, removeApi, failure }
 }
 
 test('equal script with different IDs keeps selection and local preferences, does not write cloud or sources', async t => {
@@ -272,4 +274,33 @@ test('cached source initialization cannot hide registry loss from import or dele
   await assert.rejects(f.removeApi(['user_api_a']), /registry missing/)
   assert.equal(Object.hasOwn(f.stores.get('userApi'), 'userApis'), false)
   assert.equal(f.dav.requests.filter(row => row.method === 'PUT').length, 0)
+})
+
+test('manual cloud overwrite saves complete source snapshot and selected ID before replacing with empty cloud', async t => {
+  const first = source('user_api_a')
+  const second = source('user_api_b')
+  const f = await fixture(t, [first, second], second.id)
+  f.stores.set('webdav-local-backup', { data: { playlists: { retained: true } } })
+  f.seed([])
+  assert.equal((await f.run({ operation: 'download' })).downloaded, true)
+  const data = f.stores.get('webdav-local-backup').data
+  assert.deepEqual(data.playlists, { retained: true })
+  assert.deepEqual(data.userApis.list.map(row => row.id), [first.id, second.id])
+  assert.deepEqual(data.userApis.scripts, { [first.id]: first.script, [second.id]: second.script })
+  assert.equal(data.userApis.selected, second.id)
+  assert.ok(f.writes.indexOf('webdav-local-backup') < f.writes.indexOf('userApi'))
+  assert.deepEqual(await f.local(), [])
+})
+
+test('source backup failure blocks overwrite and retains current selection and records', async t => {
+  const row = source('user_api_a')
+  const f = await fixture(t, [row], row.id)
+  f.seed([])
+  f.failure.backup = true
+  await assert.rejects(f.run({ operation: 'download' }), /backup failed/)
+  assert.equal((await f.local())[0].script, row.script)
+  assert.equal(f.settings['common.apiSource'], row.id)
+  assert.equal(f.writes.includes('userApi'), false)
+  assert.equal(f.dav.requests.filter(row => row.method === 'PUT').length, 0)
+  assert.deepEqual(f.events, [])
 })

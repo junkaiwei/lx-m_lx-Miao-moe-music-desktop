@@ -304,6 +304,7 @@
   "setting__sync_webdav_error_too_large": "同步文件超过 32 MB 限制，请减少同步内容。",
   "setting__sync_webdav_error_redirect": "服务器重定向到其他站点或发生重定向循环，请填写最终的 WebDAV 地址。",
   "setting__sync_webdav_error_conflict": "以下项目两端存在不同修改。请先选择上传或下载来解决冲突：",
+  "setting__sync_webdav_error_cookie_direction": "需要反方向同步，已跳过并保留两端登录状态。",
   "setting__sync_webdav_error_remote_changed": "云端数据刚刚被其他设备修改，本次写入已停止，请重新同步。",
   "setting__sync_webdav_error_local_changed": "同步期间本机数据或配置发生变化，请重新同步。",
   "setting__sync_webdav_error_missing_remote": "云端尚无同步数据，请先从有数据的设备上传。",

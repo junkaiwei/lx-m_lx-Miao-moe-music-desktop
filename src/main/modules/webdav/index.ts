@@ -308,6 +308,10 @@ const syncAdditionalItems = async(settings: LX.AppSetting, result: LX.WebDAV.Res
         result.cookieConflicts = conflicts
         if (conflicts.length) conflict = cookieConflictVersion(conflicts, fence)
         if (outcome.failed) recordError(result, new WebDAVError(outcome.error ?? 'network'), [section])
+        if (outcome.skipped?.length) {
+          result.cookieSkipped = outcome.skipped
+          recordError(result, new WebDAVError('cookie_direction', [section]), [section])
+        }
       }
       if (!isCurrent()) throw new WebDAVError('local_changed')
       if (conflict) {

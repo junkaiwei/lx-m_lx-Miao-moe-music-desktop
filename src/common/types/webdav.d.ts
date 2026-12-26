@@ -57,7 +57,7 @@ declare namespace LX {
 
     type ErrorCode = 'invalid_config' | 'disabled' | 'empty_selection' | 'busy' | 'network' | 'timeout'
     | 'auth' | 'http' | 'invalid_data' | 'too_large' | 'redirect' | 'conflict' | 'remote_changed'
-    | 'local_changed' | 'missing_remote' | 'missing_sections' | 'missing_validator' | 'downloads_running' | 'local_error'
+    | 'local_changed' | 'cookie_direction' | 'missing_remote' | 'missing_sections' | 'missing_validator' | 'downloads_running' | 'local_error'
 
     interface Result {
       success: boolean
@@ -75,6 +75,7 @@ declare namespace LX {
       playlistMergeSummary?: { added: number, removed: number }
       settingConflicts?: SettingConflict[]
       cookieConflicts?: CookieConflict[]
+      cookieSkipped?: CookiePlatform[]
       conflictDetails?: Partial<Record<Item, { local: string[], remote: string[] }>>
       failures?: Array<{ sections: Item[], error: ErrorCode }>
       // eslint-disable-next-line @typescript-eslint/consistent-type-imports -- Keep this file an ambient namespace declaration.

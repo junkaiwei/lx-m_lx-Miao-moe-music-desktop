@@ -29,6 +29,7 @@ interface Result {
   downloaded: boolean
   conflicts: Conflict[]
   failed: boolean
+  skipped?: CookiePlatform[]
   error?: LX.WebDAV.ErrorCode
   outcomes: Partial<Record<CookiePlatform, Outcome>>
 }
@@ -94,7 +95,7 @@ const describe = (p: CookiePlatform, side: CookieSide) => {
   const identity = cookieIdentity(side)
   const account = identity ? ' · 尾号 ' + identity.accountId.slice(-Math.min(4, Math.max(2, identity.accountId.length - 1))) : ''
   const kind = identity?.accountKind ? identity.accountKind === 'qq' ? ' · QQ 登录' : ' · 微信登录' : ''
-  if (side.kind === 'logout') return label[p] + ' · 已退出' + kind + account
+  if (side.kind === 'logout') return label[p] + ' · 已退出' + (side.identity ? kind + account : ' · 仅保持本机退出，不修改云端')
   if (side.kind !== 'cookie') return label[p] + ' · 无可同步凭证'
   const expiry = side.expiresAt ? ' · 到期 ' + new Date(side.expiresAt).toLocaleDateString() : ''
   const issued = side.issuedAt ? ' · 签发 ' + new Date(side.issuedAt).toLocaleDateString() : ''
@@ -177,15 +178,22 @@ const execute = async(options: Options, retried = false): Promise<Result> => {
       if (record.conflicts) await commitRecord(target, p, { conflicts: undefined }, remote.content !== null)
       continue
     }
+    const localOnlyLogout = L.kind === 'logout' && !L.identity
+    const localSelectable = localOnlyLogout || cookieSelectable(L)
     const row = (): Conflict => ({ platform: p, local: describe(p, L), remote: describe(p, R),
-      localHash: lHash, remoteHash: rHash, localMissing: !cookieSelectable(L), remoteMissing: !cookieSelectable(R) })
+      localHash: lHash, remoteHash: rHash, localMissing: !localSelectable, remoteMissing: !cookieSelectable(R) })
     if (mode === 'resolve' && options.choices?.[p]) {
       const chosen = options.choices[p]
       const expected = options.expected?.find(item => item.platform === p)
       if (!expected || expected.localHash !== lHash || expected.remoteHash !== rHash ||
-        !(chosen === 'local' ? cookieSelectable(L) : cookieSelectable(R))) {
+        !(chosen === 'local' ? localSelectable : cookieSelectable(R))) {
         result.conflicts.push(row()); outcome.conflict = true; failure(result, 'remote_changed')
         await commitRecord(target, p, { conflicts: row() }, remote.content !== null)
+        continue
+      }
+      if (chosen === 'local' && localOnlyLogout) {
+        // No verified account to log out remotely. Remember this exact pair while keeping the local logout intent.
+        await commitRecord(target, p, { pair: { local: lHash, remote: rHash }, conflicts: undefined, identity: undefined }, remote.content !== null)
         continue
       }
       direction = chosen === 'local' ? 'upload' : 'download'
@@ -194,7 +202,12 @@ const execute = async(options: Options, retried = false): Promise<Result> => {
       await commitRecord(target, p, { conflicts: row() }, remote.content !== null)
       continue
     }
-    if (mode === 'inspect' || mode === 'resolve' && !options.choices?.[p]) continue
+    if ((mode === 'upload' && direction === 'download') || (mode === 'download' && direction === 'upload')) {
+      (result.skipped ??= []).push(p)
+      if (record.conflicts) await commitRecord(target, p, { conflicts: undefined }, remote.content !== null)
+      continue
+    }
+    if ((publication && direction === 'download') || mode === 'inspect' || (mode === 'resolve' && !options.choices?.[p])) continue
 
     try {
       if (direction === 'equal') {
