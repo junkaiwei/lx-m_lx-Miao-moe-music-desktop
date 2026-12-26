@@ -160,6 +160,7 @@ test('dedicated source and Cookie files resolve independent and mobile names wit
   const {createClient} = f.load('src/main/modules/webdav/client.ts')
   const config = {...f.dav.config,directory:'手机/我的 备份'}
   const names = ['playlists.json','user_apis.json','cookies.json','lxm_playlists.json','lxm_user_apis.json','lxm_cookies.json']
+  assert.throws(() => createClient(config, 'lists.json'), { code: 'invalid_config' })
   const clients = names.map(name => createClient(config,name))
   assert.equal(new Set(clients.map(client => client.identity)).size,6)
   const backup = JSON.stringify({version:'2',lastModified:1,data:{list:[],scripts:{}}})
@@ -422,7 +423,7 @@ test('a missing previously synced mobile file never falls back to stale legacy p
   assert.deepEqual(result.downloaded, [])
   assert.equal(f.local.playlists.defaultList[0].id, 'wy_1')
   assert(!f.dav.files.has(f.dav.playlistFile))
-  assert(!f.dav.requests.some(req => req.method === 'PUT'))
+  assert.deepEqual(f.dav.requests.map(({ method, path }) => [method, path]), [['GET', f.dav.playlistFile]])
 })
 
 test('an edit to another local section during a read does not block an independent download or lose the edit', async t => {
@@ -723,7 +724,7 @@ test('F01: enabling a previously unselected category validates its cached body b
 
 test('mobile version 2 upload preserves Walnut history, tasks, temp list, and future fields', async t => {
   const f = await fixture(t)
-  const old = { version: '2', lastModified: Date.now() + 5000, data: { ...playlists('mobile'), tempList: [song('temporary')], futureListField: 'keep' }, playHistory: [{ id: 'history-1' }], downloadTasks: [{ id: 'mobile-task' }], futureTopField: { keep: true } }
+  const old = { version: '2', lastModified: Date.now() + 5000, data: { ...playlists('mobile'), tempList: [song('temporary')], futureListField: 'keep' }, playHistory: [{ id: 'history-1' }], playStats: { total: 42 }, downloadTasks: [{ id: 'mobile-task' }], futureTopField: { keep: true } }
   f.dav.seedMobile(old)
   f.local.playlists.userList.push({ id: 'userlist_wy_sync_private', name: 'Cookie', list: [song('private')] })
   const result = await f.run('upload')
@@ -735,6 +736,7 @@ test('mobile version 2 upload preserves Walnut history, tasks, temp list, and fu
   assert.deepEqual(mobile.data.tempList, old.data.tempList)
   assert.equal(mobile.data.futureListField, 'keep')
   assert.deepEqual(mobile.playHistory, old.playHistory)
+  assert.deepEqual(mobile.playStats, old.playStats)
   assert.deepEqual(mobile.downloadTasks, old.downloadTasks)
   assert.deepEqual(mobile.futureTopField, old.futureTopField)
   assert(!f.dav.files.get(f.dav.playlistFile).includes('userlist_wy_sync_private'))
@@ -806,6 +808,7 @@ test('explicitly choosing a legacy cloud playlist migrates it before marking it 
   assert.equal(f.local.playlists.defaultList[0].id, 'wy_legacy-cloud')
   assert.equal(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.defaultList[0].id, 'wy_legacy-cloud')
   assert.equal((await f.restart().runWebDAV('sync')).success, true)
+  assert(!f.dav.requests.some(({ path }) => path.endsWith('/lists.json')))
 })
 
 test('a failed legacy playlist migration retries without marking that section synced', async t => {
@@ -836,6 +839,8 @@ test('invalid mobile playlist file is rejected before local or cloud writes', as
   const f = await fixture(t)
   for (const value of [
     { version: '3', lastModified: Date.now(), data: { ...playlists('remote'), tempList: [] } },
+    ...[undefined, '2', '3'].map(version => ({ version, lastModified: 1, data: { lists: playlists('wrapped'), playStats: { total: 42 } } })),
+    ...[undefined, -1, 1.5, '1'].map(lastModified => ({ version: '2', lastModified, data: playlists('remote') })),
     { version: '2', lastModified: Date.now(), data: { ...playlists('remote'), userList: [null], tempList: [] } },
     { version: '2', lastModified: Date.now(), data: { ...playlists('remote'), tempList: 'broken' } },
   ]) {
@@ -2090,31 +2095,46 @@ test('upstream transport: a continuously active transfer can exceed the inactivi
   }
 })
 
-test('upstream compatibility: first migration reads wrapped lists.json, preserves mobile metadata, keeps alias immutable, and never recovers from it after canonical deletion', async t => {
+test('retired lists.json alias is never requested during connection tests or synchronization', async t => {
   const f = await fixture(t)
-  f.local.playlists = playlists()
   const alias = '/dav/LX_Music/lists.json'
-  const data = playlists('legacy')
-  data.defaultList[0].origin = 'mobile'
-  data.defaultList[0].interval = undefined
-  const wrapped = JSON.stringify({ version: '3', lastModified: 1, data: { lists: data, playHistory: [{ id: 'old-history' }], settings: { 'cookie.tx': 'fixture-secret' } } })
+  const wrapped = JSON.stringify({ version: '3', lastModified: 1, data: { lists: playlists('retired'), playHistory: [{ id: 'old-history' }] } })
   f.dav.directories.add('/dav/LX_Music/')
   f.dav.files.set(alias, wrapped)
-  const migrated = await f.run('sync')
-  assert.equal(migrated.success, true, JSON.stringify(migrated))
-  assert.deepEqual(playlistIds(f.local.playlists), ['legacy'])
-  const canonical = JSON.parse(f.dav.files.get(f.dav.playlistFile))
-  assert.equal(canonical.version, '2')
-  assert.equal(canonical.data.defaultList[0].origin, 'mobile')
-  assert.deepEqual(canonical.playHistory, [{ id: 'old-history' }])
-  assert.equal(JSON.stringify(canonical).includes('fixture-secret'), false)
-  assert.equal(f.dav.files.get(alias), wrapped)
-  assert(!f.dav.requests.some(req => req.path === alias && req.method !== 'GET'))
+  assert.equal((await f.run('test')).success, true)
+  assert.equal(f.dav.requests.filter(({ method, path }) => method === 'GET' && path === f.dav.playlistFile).length, 1)
+  assert(!f.dav.requests.some(({ path }) => path === alias))
   f.dav.requests.length = 0
+  assert.equal((await f.run('sync')).success, true)
+  assert.deepEqual(playlistIds(f.local.playlists), ['1'])
+  assert.deepEqual(f.dav.requests.filter(({method})=>method==='GET').map(({path})=>path), [f.dav.playlistFile, f.dav.file])
+  assert.equal(f.dav.files.get(alias), wrapped)
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.playlistFile)).data.defaultList[0].id, 'wy_1')
+  f.dav.requests.length = 0
+  assert.equal((await f.run('sync')).success, true)
+  assert.deepEqual(f.dav.requests.map(({method,path})=>[method,path]), [['GET', f.dav.playlistFile]])
+  assert(f.dav.requests[0].headers['if-none-match'], '304 validation remains enabled')
   f.dav.files.delete(f.dav.playlistFile)
+  f.dav.requests.length = 0
   assert.equal((await f.run('sync')).error, 'conflict')
-  assert(!f.dav.requests.some(req => req.path === alias))
-  assert.deepEqual(playlistIds(f.local.playlists), ['legacy'])
+  assert.deepEqual(f.dav.requests.map(({ method, path }) => [method, path]), [['GET', f.dav.playlistFile]])
+  assert.deepEqual(playlistIds(f.local.playlists), ['1'])
+  assert.equal(f.dav.files.get(alias), wrapped)
+})
+
+test('unversioned direct mobile playlist keeps top-level metadata and optional tempList defaults', async t => {
+  const f = await fixture(t)
+  const metadata = { playHistory: [{ id: 'history' }], playStats: { total: 42 }, downloadTasks: [{ id: 'task' }] }
+  const data = playlists('1')
+  data.defaultList[0].origin = 'mobile'
+  data.defaultList[0].interval = undefined
+  f.dav.seedMobile({ lastModified: 1, data, ...metadata })
+  assert.equal((await f.run('upload')).success, true)
+  const file = JSON.parse(f.dav.files.get(f.dav.playlistFile))
+  assert.equal(file.version, '2')
+  assert.deepEqual(file.data.tempList, [])
+  assert.equal(file.data.defaultList[0].origin, 'mobile')
+  for (const key of Object.keys(metadata)) assert.deepEqual(file[key], metadata[key])
 })
 
 test('upstream protection: removal from a remote without usable common snapshot requires confirmation; modern deletion remains automatic', async t => {
