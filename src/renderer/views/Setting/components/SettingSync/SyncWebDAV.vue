@@ -212,7 +212,7 @@ const describeError = (result: LX.WebDAV.Result) => {
   }
   const message = t(`setting__sync_webdav_error_${result.error ?? 'local_error'}`)
   if (result.error === 'cookie_direction' && result.cookieSkipped?.length)
-    return result.cookieSkipped.map(platform => t('source_' + platform)).join(t('sync_diff__list_separator')) + ': ' + message
+    return result.cookieSkipped.map(platform => t(`source_${platform}`)).join(t('sync_diff__list_separator')) + ': ' + message
   if (result.diagnostic) return formatError(result.diagnostic, message, 'WEBDAV_LOCAL_ERROR')
   return formatError({ code: result.statusCode ? `HTTP_${result.statusCode}` : `WEBDAV_${(result.error ?? 'local_error').toUpperCase()}`, message }, result.sections?.length ? sectionNames(result.sections) : '')
 }
