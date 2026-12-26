@@ -1,6 +1,7 @@
 import { reactive, ref } from '@common/utils/vueTools'
 import { COOKIE_SOURCES, hasCookie, isCookieValid, type CookieSource } from '@renderer/utils/cookieManager'
 import { updateSetting } from '@renderer/store/setting'
+import { clearWebDAVCookie } from '@renderer/utils/ipc'
 import type { QQLoginSnapshot, QQLoginState } from '@common/qqWebCookie'
 
 // QQ is verified by the main process; other platforms retain structural checks.
@@ -41,6 +42,9 @@ export const refreshLoginStatus = () => {
 export const countValidLogin = () => COOKIE_SOURCES.filter(source => loginStatus[source] == 'valid').length
 
 export const clearCookie = async(source: CookieSource) => {
-  await updateSetting({ [COOKIE_SETTING_KEYS[source]]: '' })
+  if (source === 'tx' || source === 'wy' || source === 'kg') {
+    if (!await clearWebDAVCookie(source)) return
+  }
+  else await updateSetting({ [COOKIE_SETTING_KEYS[source]]: '' })
   refreshLoginStatus()
 }
