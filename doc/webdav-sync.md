@@ -15,7 +15,7 @@
 | 系统设置 | 播放、界面、歌词、下载行为等常规设置 |
 | 不喜欢列表 | 不喜欢规则 |
 
-在同一页可点「从云端导入 LX-X 歌源」。它从手机版备份目录（默认 `LX_Music`）只读下载 `user_apis.json`，把歌源添加到桌面端。手机版需要勾选「设置」并上传过备份。无需开启自动同步，不改云端文件，不覆盖本机歌单、设置或当前选中的源。
+歌单、自定义音源、平台 Cookie 分别选择是否与手机版同步，独立模式使用电脑目录下 `lxm_playlists.json`、`lxm_user_apis.json`、`lxm_cookies.json`；共享模式使用手机版目录下 `playlists.json`、`user_apis.json`、`cookies.json`。切换不删除旧文件。新音源和 Cookie 默认关闭；旧歌单默认保留手机版目标。自定义音源同步只处理 LX 格式源，保留 MusicFree 和本机选择；临时追加可从本机导入备份。Cookie 文件包含凭证，请仅使用可信 WebDAV 目录。
 
 每项独立开关。关闭某项会停止该项双向同步，保留本机和云端已有内容。WebDAV 连接信息、设备同步配置、平台 Cookie、代理、OpenAPI 配置、本机下载路径、音频设备及自定义音源选择等本机配置不会随系统设置同步。快捷键、自定义音源文件、自定义主题文件和音乐文件不包含在同步快照中。
 
@@ -55,3 +55,11 @@ node --test tests/webdav.electron.test.cjs
 ```
 
 自动化测试使用本地 WebDAV 模拟服务和独立的 Electron 测试配置，不访问实际云盘账号。现阶段以模拟客户端验收，真实手机与桌面联调在两端都接入后执行。
+
+### 阶段 03 界面预览
+
+以下截图由实际 Vue 设置组件及复用控件在模拟配置下渲染，未使用真实 Cookie 或 WebDAV 账户；不是原生 Electron / 双端实机验收。
+
+![共享与独立同步选项](screenshots/webdav-cross-device-settings.png)
+
+![逐平台 Cookie 冲突与音源冲突](screenshots/webdav-cross-device-conflicts.png)

@@ -15,7 +15,7 @@ const constants = {
 const defaults = createLoader(builtins)('src/common/defaultSetting.ts').default
 const sections = ['playlists', 'downloadHistory', 'downloadTasks', 'settings', 'dislike']
 
-async function fixture(t, selected = ['playlists'], { disk = false } = {}) {
+async function fixture(t, selected = ['playlists'], { disk = false, adapters = {} } = {}) {
   const dav = await createDAV()
   t.after(() => dav.close())
   const stores = new Map()
@@ -75,7 +75,7 @@ async function fixture(t, selected = ['playlists'], { disk = false } = {}) {
   }
   t.after(() => { global.lx = previousGlobal })
   const overrides = {
-    ...builtins,
+    ...builtins, ...adapters,
     '@common/defaultSetting': { default: defaults, __esModule: true },
     '@common/constants': constants,
     '@main/utils/store': { default: getStore, __esModule: true, withStoreExclusive: async fn => fn(), protectStoreRecovery() {} },
@@ -155,26 +155,19 @@ async function fixture(t, selected = ['playlists'], { disk = false } = {}) {
   }
 }
 
-test('imports can read only the LX-X source backup from the configured mobile directory', async t => {
+test('dedicated source and Cookie files resolve independent and mobile names without collisions', async t => {
   const f = await fixture(t, [])
-  f.settings['sync.webdav.enable'] = false
-  f.settings['sync.webdav.playlistsDirectory'] = '手机/我的 备份'
-  const read = f.load('src/main/modules/webdav/index.ts').readWebDAVSourceBackup
-  const sourcePath = '/dav/%E6%89%8B%E6%9C%BA/%E6%88%91%E7%9A%84%20%E5%A4%87%E4%BB%BD/user_apis.json'
-  const backup = JSON.stringify({ version: '2', lastModified: 1, data: { list: [{ id: 'source' }], scripts: { source: '/* LX source */' } } })
-  f.dav.files.set('/dav/lx-music/user_apis.json', 'wrong directory')
-
-  await assert.rejects(read(), { code: 'missing_remote' })
-  f.dav.files.set(sourcePath, backup)
-  assert.equal(await read(), backup)
-  f.settings['sync.webdav.password'] = 'wrong'
-  await assert.rejects(read(), { code: 'auth' })
-
-  assert.deepEqual(f.dav.requests.map(({ method, path }) => [method, path]), Array(3).fill(['GET', sourcePath]))
-  assert.equal(f.dav.files.get(sourcePath), backup)
-  assert.deepEqual(f.local.writes, [])
-  assert.equal(f.local.reads, 0)
-  assert(!f.stores.has('webdav'))
+  const {createClient} = f.load('src/main/modules/webdav/client.ts')
+  const config = {...f.dav.config,directory:'手机/我的 备份'}
+  const names = ['playlists.json','user_apis.json','cookies.json','lxm_playlists.json','lxm_user_apis.json','lxm_cookies.json']
+  const clients = names.map(name => createClient(config,name))
+  assert.equal(new Set(clients.map(client => client.identity)).size,6)
+  const backup = JSON.stringify({version:'2',lastModified:1,data:{list:[],scripts:{}}})
+  f.dav.files.set('/dav/%E6%89%8B%E6%9C%BA/%E6%88%91%E7%9A%84%20%E5%A4%87%E4%BB%BD/user_apis.json',backup)
+  assert.equal((await clients[1].read()).content,backup)
+  assert.equal((await clients[4].read()).content,null)
+  assert.deepEqual(f.dav.requests.map(({method})=>method),['GET','GET'])
+  assert.equal(f.local.reads,0)
 })
 
 test('connection test creates nested UTF-8 directories, verifies credentials and read/write, then removes its own probe', async t => {
@@ -1355,12 +1348,18 @@ test('a different cloud body after an ambiguous PUT preserves the prepared recov
 })
 
 
-test('all file requests use the same 15-second wall deadline and one retry', async t => {
+test('all file requests use the same 15-second inactivity / connection timeout and one retry', async t => {
   const f = await fixture(t)
   const createClient = f.load('src/main/modules/webdav/client.ts').createClient
   const shared = createClient(f.dav.config, 'user_apis.json')
   const ordinary = createClient(f.dav.config)
   const setTimeoutOriginal = global.setTimeout
+  const socketTimeout = builtins['node:http'].ClientRequest.prototype.setTimeout
+  const idleTimers = []
+  builtins['node:http'].ClientRequest.prototype.setTimeout = function(ms, callback) {
+    idleTimers.push(ms)
+    return socketTimeout.call(this, ms === 15000 ? 40 : ms, callback)
+  }
   const deadlines = []
   global.setTimeout = (callback, ms, ...rest) => {
     if (ms === 15000 || ms === 30000) {
@@ -1380,8 +1379,10 @@ test('all file requests use the same 15-second wall deadline and one retry', asy
     assert.equal((await ordinary.read()).content, null)
     assert.equal(attempts, 4)
     assert.deepEqual(deadlines, [15000, 15000, 15000, 15000])
+    assert.deepEqual(idleTimers, [15000, 15000, 15000, 15000])
   } finally {
     global.setTimeout = setTimeoutOriginal
+    builtins['node:http'].ClientRequest.prototype.setTimeout = socketTimeout
   }
 })
 
@@ -1649,7 +1650,7 @@ test('legacy lastResult survives failed test and migrates once without rewriting
   const old = { success: true, operation: 'sync', time: 123, lastSuccess: 123, uploaded: [], downloaded: [] }
   f.stores.set('webdav', { lastResult: old })
   const { getWebDAVLastResult } = f.load('src/main/modules/webdav/index.ts')
-  assert.equal(getWebDAVLastResult().lastSuccess, 123)
+  assert.equal((await getWebDAVLastResult()).lastSuccess, 123)
   f.settings['sync.webdav.password'] = 'wrong'
   const result = await f.run('test')
   assert.equal(result.success, false)
@@ -1659,7 +1660,7 @@ test('legacy lastResult survives failed test and migrates once without rewriting
   f.storeWrites.length = 0
   await f.run('test')
   assert.deepEqual(f.storeWrites, [['webdav-status', 'lastResult']])
-  assert.equal(getWebDAVLastResult().lastSuccess, 123)
+  assert.equal((await getWebDAVLastResult()).lastSuccess, 123)
 })
 
 test('settings-only sync does not read existing playlist bases or pending playlist writes', async t => {
@@ -1969,4 +1970,191 @@ test('first sync with a saved nonempty ignore list fences default download and c
   const remote = JSON.parse(f.dav.files.get('/dav/new-target/lx-music-sync.json')).data.settings
   assert.equal(remote['common.fontSize'], original['common.fontSize'])
   assert.equal(Object.hasOwn(remote, 'player.volume'), false)
+})
+
+test('desktop playlist file and mobile file remain independent even in the same directory', async t => {
+  const f = await fixture(t)
+  f.settings['sync.webdav.playlistsDirectory'] = f.settings['sync.webdav.directory']
+  const mobile = '/dav/lx-music/playlists.json'
+  const desktop = '/dav/lx-music/lxm_playlists.json'
+  assert.equal((await f.run('sync')).success, true)
+  const originalMobile = f.dav.files.get(mobile)
+  assert.ok(originalMobile)
+  assert.equal(f.dav.files.has(desktop), false)
+  f.settings['sync.webdav.playlistsWithMobile'] = false
+  f.local.playlists = playlists('desktop-only')
+  assert.equal((await f.run('sync')).success, true)
+  assert.equal(f.dav.files.get(mobile), originalMobile)
+  assert.equal(JSON.parse(f.dav.files.get(desktop)).data.defaultList[0].id, 'wy_desktop-only')
+  const originalDesktop = f.dav.files.get(desktop)
+  f.settings['sync.webdav.playlistsWithMobile'] = true
+  f.local.playlists = playlists('mobile-update')
+  assert.equal((await f.run('sync')).success, true)
+  assert.equal(f.dav.files.get(desktop), originalDesktop)
+  assert.equal(JSON.parse(f.dav.files.get(mobile)).data.defaultList[0].id, 'wy_mobile-update')
+})
+
+test('switching to an independent playlist target does not revive the old mixed backup', async t => {
+  const f = await fixture(t)
+  f.dav.seedLegacy({ playlists: playlists('old') })
+  f.dav.seedMobile({version:'2',lastModified:Date.now(),data:{...f.local.playlists,tempList:[]}})
+  assert.equal((await f.run('sync')).success, true)
+  f.settings['sync.webdav.playlistsWithMobile'] = false
+  f.local.playlists = playlists('new')
+  const result = await f.run('sync')
+  assert.equal(result.success, true)
+  assert.equal(JSON.parse(f.dav.files.get('/dav/lx-music/lxm_playlists.json')).data.defaultList[0].id,'wy_new')
+  assert.equal(JSON.parse(f.dav.files.get(f.dav.file)).data.playlists.defaultList[0].id,'wy_old')
+})
+
+test('shared source and Cookie routes execute without database work, independently across a failure', async t => {
+  const calls = []
+  const f = await fixture(t, [], {adapters:{
+    './mobileSources': {syncMobileSources: async ({client,operation}) => {
+      calls.push(['sources',operation,client.identity])
+      await client.read()
+      throw Error('fixture source failure')
+    }},
+    './mobileCookies': {getCookieConflicts:()=>[], syncCookieFile: async ({client,mode}) => {
+      calls.push(['cookies',mode,client.identity])
+      await client.read()
+      return {uploaded:false,downloaded:false,failed:false,conflicts:[]}
+    }},
+  }})
+  f.settings['sync.webdav.userApis'] = true
+  f.settings['sync.webdav.cookies'] = true
+  f.settings['sync.webdav.userApisWithMobile'] = true
+  f.settings['sync.webdav.playlistsDirectory'] = f.settings['sync.webdav.directory']
+  const result = await f.run('sync')
+  assert.equal(result.success,false)
+  assert.deepEqual(result.failures[0].sections,['userApis'])
+  assert.deepEqual(calls.map(row=>row.slice(0,2)),[['sources','sync'],['cookies','sync']])
+  assert.deepEqual(f.dav.requests.map(req=>req.path),['/dav/lx-music/user_apis.json','/dav/lx-music/lxm_cookies.json'])
+  assert.equal(f.local.reads,0)
+  f.settings['sync.webdav.userApis'] = false
+  f.settings['sync.webdav.cookies'] = false
+  assert.equal((await f.run('sync')).error,'empty_selection')
+  assert.equal(f.dav.requests.length,2)
+})
+
+test('manual Cookie direction skip is reported with exact platforms even when another platform uploads', async t => {
+  const f=await fixture(t, [], {adapters:{
+    './mobileCookies': {getCookieConflicts:()=>[], syncCookieFile:async({mode})=>{
+      assert.equal(mode,'upload')
+      return {uploaded:true,downloaded:false,failed:false,conflicts:[],skipped:['wy']}
+    }},
+  }})
+  f.settings['sync.webdav.cookies']=true
+  const result=await f.run('upload')
+  assert.equal(result.success,false)
+  assert.deepEqual(result.uploaded,['cookies'])
+  assert.deepEqual(result.downloaded,[])
+  assert.equal(result.error,'cookie_direction')
+  assert.deepEqual(result.cookieSkipped,['wy'])
+  assert.deepEqual(result.failures,[{sections:['cookies'],error:'cookie_direction'}])
+})
+
+
+test('upstream transport: a continuously active transfer can exceed the inactivity timeout; one hard deadline applies', async t => {
+  const f = await fixture(t)
+  const client = f.load('src/main/modules/webdav/client.ts').createClient(f.dav.config)
+  const original = global.setTimeout
+  const origSocket = builtins['node:http'].ClientRequest.prototype.setTimeout
+  const deadlines = []
+  global.setTimeout = (callback, ms, ...args) => {
+    if (ms === 600000) { deadlines.push(ms); return original(callback, 400, ...args) }
+    return original(callback, ms, ...args)
+  }
+  builtins['node:http'].ClientRequest.prototype.setTimeout = function(ms, cb) {
+    return origSocket.call(this, ms === 15000 ? 80 : ms, cb)
+  }
+  try {
+    f.dav.control.beforeRequest = (req, res) => {
+      if (req.method !== 'GET') return
+      res.writeHead(200, { ETag: '"fixture"' })
+      let count = 0
+      res.write('a')
+      const timer = setInterval(() => {
+        if (++count === 10) { clearInterval(timer); res.end('z') }
+        else res.write('b')
+      }, 15)
+      res.on('close', () => clearInterval(timer))
+      return true
+    }
+    assert.equal((await client.read()).content, 'a' + 'b'.repeat(9) + 'z')
+    assert.deepEqual(deadlines, [600000])
+    assert.equal(f.dav.requests.filter(req => req.method === 'GET').length, 1)
+  } finally {
+    global.setTimeout = original
+    builtins['node:http'].ClientRequest.prototype.setTimeout = origSocket
+  }
+})
+
+test('upstream compatibility: first migration reads wrapped lists.json, preserves mobile metadata, keeps alias immutable, and never recovers from it after canonical deletion', async t => {
+  const f = await fixture(t)
+  f.local.playlists = playlists()
+  const alias = '/dav/LX_Music/lists.json'
+  const data = playlists('legacy')
+  data.defaultList[0].origin = 'mobile'
+  data.defaultList[0].interval = undefined
+  const wrapped = JSON.stringify({ version: '3', lastModified: 1, data: { lists: data, playHistory: [{ id: 'old-history' }], settings: { 'cookie.tx': 'fixture-secret' } } })
+  f.dav.directories.add('/dav/LX_Music/')
+  f.dav.files.set(alias, wrapped)
+  const migrated = await f.run('sync')
+  assert.equal(migrated.success, true, JSON.stringify(migrated))
+  assert.deepEqual(playlistIds(f.local.playlists), ['legacy'])
+  const canonical = JSON.parse(f.dav.files.get(f.dav.playlistFile))
+  assert.equal(canonical.version, '2')
+  assert.equal(canonical.data.defaultList[0].origin, 'mobile')
+  assert.deepEqual(canonical.playHistory, [{ id: 'old-history' }])
+  assert.equal(JSON.stringify(canonical).includes('fixture-secret'), false)
+  assert.equal(f.dav.files.get(alias), wrapped)
+  assert(!f.dav.requests.some(req => req.path === alias && req.method !== 'GET'))
+  f.dav.requests.length = 0
+  f.dav.files.delete(f.dav.playlistFile)
+  assert.equal((await f.run('sync')).error, 'conflict')
+  assert(!f.dav.requests.some(req => req.path === alias))
+  assert.deepEqual(playlistIds(f.local.playlists), ['legacy'])
+})
+
+test('upstream protection: removal from a remote without usable common snapshot requires confirmation; modern deletion remains automatic', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.run('sync')).success, true)
+  delete f.stores.get('webdav').playlistBases
+  f.dav.seed({ playlists: playlists() })
+  const guarded = await f.restart().runWebDAV('sync')
+  assert.equal(guarded.error, 'conflict')
+  assert.deepEqual(playlistIds(f.local.playlists), ['1'])
+  const preview = await f.restart().runWebDAV('inspect')
+  const resolved = await f.restart().runWebDAV('resolve', { expected: preview.conflictSnapshot, selection: { playlists: 'local' } })
+  assert.equal(resolved.success, true, JSON.stringify(resolved))
+  f.dav.seed({ playlists: playlists() })
+  const deleted = await f.restart().runWebDAV('sync')
+  assert.equal(deleted.success, true, JSON.stringify(deleted))
+  assert.deepEqual(playlistIds(f.local.playlists), [])
+})
+
+test('upstream validation: testing selected malformed canonical file cannot save a sync baseline or restore content', async t => {
+  const f = await fixture(t)
+  f.dav.directories.add('/dav/LX_Music/')
+  f.dav.files.set(f.dav.playlistFile, '{malformed')
+  const result = await f.run('test')
+  assert.equal(result.error, 'invalid_data')
+  assert.equal(f.dav.files.get(f.dav.playlistFile), '{malformed')
+  assert.equal(f.dav.files.size, 1)
+  assert.deepEqual(f.local.writes, [])
+  assert.equal(f.stores.get('webdav').baseline, undefined)
+})
+
+test('upstream backup rotation: preserves the previous two overwritten local snapshots', async t => {
+  const f = await fixture(t)
+  const before = playlistIds(f.local.playlists)
+  for (let i = 2; i <= 4; i++) {
+    f.dav.seed({ playlists: playlists(String(i)) })
+    const result = await f.run('download')
+    assert.equal(result.success, true, JSON.stringify(result))
+  }
+  assert.deepEqual(playlistIds(f.stores.get('webdav-local-backup').data.playlists), ['3'])
+  assert.deepEqual(playlistIds(f.stores.get('webdav-local-backup-1').data.playlists), ['2'])
+  assert.deepEqual(playlistIds(f.stores.get('webdav-local-backup-2').data.playlists), before)
 })
