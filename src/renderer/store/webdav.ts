@@ -55,7 +55,7 @@ export const webdavErrorMessage = (result: LX.WebDAV.Result) => {
   return result.request ? `${message}\n${result.request}` : message
 }
 
-export const runWebDAVAction = async(operation: LX.WebDAV.Operation, resolution?: Parameters<typeof runWebDAV>[1]) => {
+export const runWebDAVAction = async(operation: LX.WebDAV.Operation, resolution?: Parameters<typeof runWebDAV>[1], testConfig?: LX.WebDAV.ConnectionConfig) => {
   if (webdav.busy) return
   webdav.busy = true
   webdav.operation = operation
@@ -66,7 +66,7 @@ export const runWebDAVAction = async(operation: LX.WebDAV.Operation, resolution?
     const applyDownloads = ((operation === 'sync' || operation === 'download') &&
       (appSetting['sync.webdav.downloadHistory'] || appSetting['sync.webdav.downloadTasks'])) ||
       (operation === 'resolve' && (resolution?.selection.downloadHistory === 'remote' || resolution?.selection.downloadTasks === 'remote'))
-    if (!applyDownloads) result = await runWebDAV(operation, resolution)
+    if (!applyDownloads) result = await runWebDAV(operation, resolution, false, testConfig)
     else {
       let sent = false
       try {
