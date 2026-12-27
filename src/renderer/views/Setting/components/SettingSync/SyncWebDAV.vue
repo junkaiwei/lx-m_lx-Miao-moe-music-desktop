@@ -63,8 +63,8 @@
           <span>{{ statusText }}</span>
           <base-btn v-if="pendingCount" min :disabled="disabled || !canSync || dirty" @click="inspectConflicts">{{ $t('setting__sync_webdav_handle_conflicts', { count: pendingCount }) }}</base-btn>
         </div>
-        <span v-if="!webdav.busy && webdav.result">
-          {{ $t('setting__sync_webdav_last_time', { time: lastTime }) }}
+        <span v-if="!webdav.busy && (lastTime || lastSuccessTime)">
+          <template v-if="lastTime">{{ $t('setting__sync_webdav_last_time', { time: lastTime }) }}</template>
           <template v-if="lastSuccessTime"> · {{ $t('setting__sync_status_last_success', { time: lastSuccessTime }) }}</template>
         </span>
       </div>
@@ -192,7 +192,7 @@ const saved = ref(false)
 const saveError = ref('')
 const intervalInput = ref<string | number>(5)
 watch(() => appSetting['sync.webdav.interval'], value => { intervalInput.value = value }, { immediate: true })
-const lastTime = computed(() => webdav.result ? new Date(webdav.result.time).toLocaleString() : '')
+const lastTime = computed(() => webdav.result?.time ? new Date(webdav.result.time).toLocaleString() : '')
 const lastSuccessTime = computed(() => {
   const result = webdav.result
   return result?.operation !== 'test' && result?.lastSuccess && result.lastSuccess !== result.time
