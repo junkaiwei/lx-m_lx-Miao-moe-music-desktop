@@ -17,7 +17,7 @@ test('setting explanations appear on theme-colored help icons when hovered', { t
     ['SettingUpdate', '#update', 'setting__update_start_tip'],
     ['SettingBackup', '#backup_all', 'setting__backup_scope'],
     ['SettingPluginStore', '#plugin_store', 'setting__plugins_intro'],
-    ['SettingSync', '#sync_webdav_items', 'setting__sync_webdav_download_tip'],
+    ['SettingSync', '#sync_webdav_items', 'setting__sync_webdav_settings_tip'],
     ['SettingOther', '#other_resource_cache', 'setting__other_resource_cache_tip'],
   ]
   const assertThemeColor = async(locator, name) => {
