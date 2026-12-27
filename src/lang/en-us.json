@@ -1516,5 +1516,8 @@
   "setting__sync_webdav_ignore_scope": "Applies to all non-ignored system settings",
   "setting__sync_webdav_expand_settings": "Show all",
   "setting__sync_webdav_ignored_notice": "Ignored on this device only",
-  "setting__sync_webdav_play_mode": "Playback mode"
+  "setting__sync_webdav_play_mode": "Playback mode",
+  "setting__sync_webdav_lyric_opacity": "Desktop lyric opacity",
+  "setting__sync_webdav_pause_duration": "Timed pause duration (minutes)",
+  "setting__sync_webdav_window_icon_mode": "Window control icon visibility"
 }

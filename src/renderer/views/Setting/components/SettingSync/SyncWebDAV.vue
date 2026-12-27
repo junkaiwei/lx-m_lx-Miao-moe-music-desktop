@@ -167,6 +167,9 @@
 
 <script setup lang="ts">
 import { formatError } from '@common/utils/errorMessage'
+import { SIDEBAR_ITEMS } from '@common/sidebar'
+import { langList } from '@root/lang'
+import { themeInfo } from '@renderer/store'
 import { computed, reactive, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 import { updateSetting, webdavIgnoredSettings } from '@renderer/utils/ipc'
@@ -274,6 +277,7 @@ const settingLabels: Readonly<Partial<Record<string, TranslationKey>>> = {
   'desktopLyric.isSingleLine': 'setting__desktop_lyric_single_line',
   'desktopLyric.pauseHide': 'setting__desktop_lyric_pause_hide',
   'desktopLyric.scrollAlign': 'setting__desktop_lyric_scroll_align',
+  'desktopLyric.style.opacity': 'setting__sync_webdav_lyric_opacity',
   'desktopLyric.style.align': 'setting__desktop_lyric_align',
   'desktopLyric.style.ellipsis': 'setting__desktop_lyric_ellipsis',
   'desktopLyric.style.font': 'setting__desktop_lyric_font',
@@ -329,6 +333,7 @@ const settingLabels: Readonly<Partial<Record<string, TranslationKey>>> = {
   'miniPlayer.showBorder': 'mini_player__show_border',
   'odc.isAutoClearSearchInput': 'setting__odc_clear_search_input',
   'odc.isAutoClearSearchList': 'setting__odc_clear_search_list',
+  'playDetail.useAppFont': 'setting__font_play_detail',
   'playDetail.isDelayScroll': 'setting__play_detail_lyric_delay_scroll',
   'playDetail.isLyricFade': 'setting__advanced_background_lyric_fade',
   'playDetail.isShowLyricProgressSetting': 'setting__play_detail_lyric_progress',
@@ -369,6 +374,7 @@ const settingLabels: Readonly<Partial<Record<string, TranslationKey>>> = {
   'player.volume': 'mini_player__volume',
   'player.volumeNormalization': 'setting__play_volume_normalization_enable',
   'player.waitPlayEndStop': 'play_timeout_end',
+  'player.waitPlayEndStopTime': 'setting__sync_webdav_pause_duration',
   'plugin.useMirror': 'setting__plugins_mirror',
   'search.isFocusSearchBox': 'setting__search_focus_search_box',
   'search.isShowHistorySearch': 'setting__search_history',
@@ -388,11 +394,10 @@ const settingLabels: Readonly<Partial<Record<string, TranslationKey>>> = {
   'ui.sidebar.showLeaderboard': 'leaderboard',
   'ui.sidebar.showList': 'my_list',
   'ui.sidebar.order': 'sidebar__navigation',
-  'ui.sidebar.width': 'sidebar__resize',
   'ui.smoothAnimation': 'setting__advanced_ui_smooth_anim',
   'ui.windowControlStyle': 'setting__advanced_window_controls',
   'ui.windowControlsEnabled': 'setting__advanced_window_controls_enabled',
-  'ui.windowControlsIconMode': 'setting__advanced_window_controls',
+  'ui.windowControlsIconMode': 'setting__sync_webdav_window_icon_mode',
 }
 const settingOptions: Readonly<Partial<Record<string, Readonly<Partial<Record<string, TranslationKey>>>>>> = {
   'common.controlBtnPosition': { 'left': 'setting__basic_control_btn_position_left', 'right': 'setting__basic_control_btn_position_right' },
@@ -420,6 +425,22 @@ const settingName = (key: string) => {
 }
 const settingValue = (key: string, value: string) => {
   if (typeof appSetting[key as keyof LX.AppSetting] === 'boolean' && (value === 'true' || value === 'false')) return t(value === 'true' ? 'smart_playlist__yes' : 'smart_playlist__no')
+  if (key === 'common.langId') return value === 'null' ? t('default') : langList.find(lang => lang.locale === value)?.name ?? value
+  if (key === 'theme.id') {
+    return value.split(' / ').map(id => {
+      const custom = themeInfo.userThemes.find(theme => theme.id === id)
+      if (custom) return custom.name
+      const translationKey = ('theme_' + id) as TranslationKey
+      const name = t(translationKey)
+      return name === translationKey ? id : name
+    }).join(' / ')
+  }
+  if (key === 'ui.sidebar.order') {
+    return value.split(',').map(id => {
+      const item = SIDEBAR_ITEMS.find(item => item.id === id)
+      return item ? t(item.label) : id
+    }).join(t('sync_diff__list_separator'))
+  }
   const label = settingOptions[key]?.[value]
   return label ? t(label) : value
 }

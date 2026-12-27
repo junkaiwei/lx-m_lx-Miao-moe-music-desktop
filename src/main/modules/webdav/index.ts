@@ -141,7 +141,10 @@ const syncTargets = (settings: LX.AppSetting) => {
   return { primary, mobile, playlistFile: playlistTarget.file, primaryIdentity, mobileIdentity, targets, identity: hash([primaryIdentity, mobileIdentity]) }
 }
 
-const ignoreConfig = () => getStore('webdav').get<{ keys: string[], scope?: string }>('ignoredSettings') ?? { keys: [] }
+const ignoreConfig = () => {
+  const config = getStore('webdav').get<{ keys: string[], scope?: string }>('ignoredSettings')
+  return { ...config, keys: (config?.keys ?? []).filter(canIgnoreSetting) }
+}
 export const getWebDAVIgnoredSettings = () => ignoreConfig().keys
 
 export const updateWebDAVIgnoredSetting = async(key: string, ignored: boolean): Promise<LX.WebDAV.IgnoreState> => {

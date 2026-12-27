@@ -494,6 +494,49 @@ test('settings restore filters credentials and local preferences and applies reg
   assert.deepEqual((await f.run('sync')).uploaded, [])
 })
 
+test('device window and panel layouts never sync or enter conflicts, including legacy cloud and ignore records', async t => {
+  const f = await fixture(t, ['settings'])
+  const m = f.load('src/main/modules/webdav/index.ts')
+  const { portableSettings, canIgnoreSetting, hash } = f.load('src/main/modules/webdav/data.ts')
+  const layout = {
+    'miniPlayer.x': 2082, 'miniPlayer.y': 100, 'miniPlayer.width': 478, 'miniPlayer.height': 350,
+    'desktopLyric.x': 200, 'desktopLyric.y': 300, 'desktopLyric.width': 800, 'desktopLyric.height': 1392,
+    'list.columnWidths': '{"name":200}', 'ui.sidebar.width': 100,
+    'ui.myListSidebar.width': 250, 'ui.myListSidebar.collapsed': true,
+    'ui.leaderboardSidebar.width': 200, 'ui.leaderboardSidebar.collapsed': true, 'ui.settingSidebar.width': 200,
+  }
+  Object.assign(f.settings, layout)
+  f.stores.set('config_v2', { setting: structuredClone(f.settings) })
+  assert((await f.run('upload')).success)
+  const cloud = JSON.parse(f.dav.files.get(f.dav.file)).data.settings
+  for (const key of Object.keys(layout)) {
+    assert(!Object.hasOwn(cloud, key), key)
+    assert(!canIgnoreSetting(key), key)
+  }
+  const legacy = Object.fromEntries(Object.entries(layout).map(([key, value]) =>
+    [key, typeof value === 'number' ? value + 20 : typeof value === 'boolean' ? !value : '{}']))
+  f.dav.seed({ settings: { ...cloud, ...legacy } })
+  const stored = f.stores.get('webdav')
+  // Previous versions used a full settings hash and could have pending layout-only conflicts.
+  for (const [target, base] of Object.entries(stored.baselineTargets)) {
+    if (!base.settings) continue
+    base.settings = { local: hash({...cloud, ...layout}), remote: hash({...cloud, ...legacy}) }
+    stored.pending = { ...stored.pending, [target]: { settings: { ...base.settings, remoteMissing: false } } }
+  }
+  stored.ignoredSettings = { keys: ['miniPlayer.width', 'desktopLyric.height', 'player.volume'] }
+  assert.deepEqual(m.getWebDAVIgnoredSettings(), ['player.volume'])
+  // Restart to discard the previous round's cached representation.
+  const restart = f.restart()
+  const preview = await restart.runWebDAV('inspect')
+  assert(!preview.conflictSnapshot.items.settings)
+  assert((await restart.runWebDAV('sync')).success)
+  f.dav.seed({ settings: { ...cloud, ...legacy, 'common.fontSize': 19 } })
+  assert((await restart.runWebDAV('download')).success)
+  assert.equal(f.settings['common.fontSize'], 19)
+  for (const [key, value] of Object.entries(layout)) assert.equal(f.settings[key], value, key)
+  assert.equal(portableSettings(f.settings)['playDetail.useAppFont'], true)
+})
+
 test('corrupt, incomplete and unsafe remote data never partially overwrites selected data', async t => {
   const f = await fixture(t, ['playlists', 'settings'])
   const cases = [

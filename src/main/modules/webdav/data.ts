@@ -14,7 +14,11 @@ const deviceSettings = new Set([
   'common.windowWidth', 'common.windowHeight',
   'ui.lowPowerMode',
   'download.savePath', 'player.mediaDeviceId', 'player.soundEffect.convolution.fileName',
-  'desktopLyric.x', 'desktopLyric.y',
+  'miniPlayer.x', 'miniPlayer.y', 'miniPlayer.width', 'miniPlayer.height',
+  'desktopLyric.x', 'desktopLyric.y', 'desktopLyric.width', 'desktopLyric.height',
+  'list.columnWidths', 'ui.sidebar.width',
+  'ui.myListSidebar.width', 'ui.myListSidebar.collapsed',
+  'ui.leaderboardSidebar.width', 'ui.leaderboardSidebar.collapsed', 'ui.settingSidebar.width',
 ])
 
 const themeKeys = ['theme.id', 'theme.lightId', 'theme.darkId'] as const
@@ -25,10 +29,13 @@ export const filterIgnoredSettings = (settings: Partial<LX.AppSetting> | undefin
 export const mergeIgnoredCloudSettings = (local: Partial<LX.AppSetting>, remote: Partial<LX.AppSetting> | undefined) =>
   ({ ...remote, ...local })
 
+export const canIgnoreSetting = (key: string) => Object.hasOwn(defaultSetting, key) &&
+  !deviceSettings.has(key) && !/^(sync|cookie|network|openAPI)\./.test(key)
+
 export const portableSettings = (settings: Partial<LX.AppSetting>): Partial<LX.AppSetting> => {
   const result: Partial<LX.AppSetting> = {}
   for (const key of Object.keys(defaultSetting) as Array<keyof LX.AppSetting>) {
-    if (deviceSettings.has(key) || /^(sync|cookie|network|openAPI)\./.test(key)) continue
+    if (!canIgnoreSetting(key)) continue
     const value = settings[key]
     if (value === undefined) continue
     const initial = defaultSetting[key]
@@ -41,8 +48,6 @@ export const portableSettings = (settings: Partial<LX.AppSetting>): Partial<LX.A
   }
   return result
 }
-
-export const canIgnoreSetting = (key: string) => Object.hasOwn(portableSettings(defaultSetting), key)
 
 export const settingConflicts = (local: Partial<LX.AppSetting> = {}, remote: Partial<LX.AppSetting> = {}): LX.WebDAV.SettingConflict[] => {
   const keys = [...new Set([...Object.keys(local), ...Object.keys(remote)])] as Array<keyof LX.AppSetting>

@@ -1498,5 +1498,8 @@
   "setting__sync_webdav_ignore_scope": "套用至全部未忽略的系統設定",
   "setting__sync_webdav_expand_settings": "展開全部",
   "setting__sync_webdav_ignored_notice": "已忽略，僅此裝置生效",
-  "setting__sync_webdav_play_mode": "播放模式"
+  "setting__sync_webdav_play_mode": "播放模式",
+  "setting__sync_webdav_lyric_opacity": "桌面歌詞不透明度",
+  "setting__sync_webdav_pause_duration": "定時暫停時長（分鐘）",
+  "setting__sync_webdav_window_icon_mode": "視窗控制按鈕圖示顯示方式"
 }

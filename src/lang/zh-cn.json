@@ -1517,5 +1517,8 @@
   "setting__sync_webdav_ignore_scope": "应用于全部未忽略的系统设置",
   "setting__sync_webdav_expand_settings": "展开全部",
   "setting__sync_webdav_ignored_notice": "已忽略，仅本机生效",
-  "setting__sync_webdav_play_mode": "播放模式"
+  "setting__sync_webdav_play_mode": "播放模式",
+  "setting__sync_webdav_lyric_opacity": "桌面歌词不透明度",
+  "setting__sync_webdav_pause_duration": "定时暂停时长（分钟）",
+  "setting__sync_webdav_window_icon_mode": "窗口控制按钮图标显示方式"
 }
