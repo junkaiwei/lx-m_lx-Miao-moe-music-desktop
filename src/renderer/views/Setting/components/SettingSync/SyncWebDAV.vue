@@ -22,7 +22,7 @@
       </div>
       <p v-if="saveError" class="p small" role="alert">{{ saveError }}</p>
 
-      <h3 id="sync_webdav_items">{{ $t('setting__sync_webdav_items') }}<svg-icon class="help-icon" name="help-circle-outline" :aria-label="$t('setting__sync_webdav_download_tip') + '\n' + $t('setting__sync_webdav_settings_tip')" /></h3>
+      <h3 id="sync_webdav_items">{{ $t('setting__sync_webdav_items') }}<svg-icon class="help-icon" name="help-circle-outline" :aria-label="$t('setting__sync_webdav_download_tip') + '\n' + $t('setting__sync_webdav_settings_tip') + '\n' + $t('setting__sync_webdav_mobile_tip') + (sectionEnabled('cookies') ? '\n' + $t('setting__sync_webdav_cookie_tip') : '')" /></h3>
       <div :class="$style.sharedOptions">
         <span aria-hidden="true"></span>
         <span>{{ $t('setting__sync_webdav_with_mobile') }}</span>
@@ -31,7 +31,6 @@
           <base-checkbox :id="'setting_sync_webdav_' + section + '_mobile'" :disabled="disabled || !sectionEnabled(section)" :model-value="appSetting[`sync.webdav.${section}WithMobile`]" :class="$style.mobileChoice" :aria-label="$t('setting__sync_webdav_item_' + section) + ' · ' + $t('setting__sync_webdav_with_mobile')" @update:model-value="updateOption('sync.webdav.' + section + 'WithMobile', $event)" />
         </template>
       </div>
-      <p class="p small">{{ $t('setting__sync_webdav_mobile_tip') }}<template v-if="sectionEnabled('cookies')"> {{ $t('setting__sync_webdav_cookie_tip') }}</template></p>
       <div :class="$style.options">
         <base-checkbox
           v-for="section in ordinarySections" :id="'setting_sync_webdav_' + section" :key="section" :disabled="disabled"
