@@ -60,8 +60,8 @@ const options = {
   publish: [
     {
       provider: 'github',
-      owner: 'Miao-moe',
-      repo: 'lx-Miao-moe-music-desktop',
+      owner: 'junkaiwei',
+      repo: 'lx-m_lx-Miao-moe-music-desktop',
       ...(isWin7Build ? { channel: 'win7' } : {}),
     },
   ],

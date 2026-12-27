@@ -8,7 +8,14 @@ const { test } = require('node:test')
 const load = require('./helpers/load-typescript.cjs')
 const { getWindowsUpdatePriority } = load()('src/common/utils/update.ts')
 
-test('package selection isolates installed, folder and single-file editions across every Windows architecture/runtime', async() => {
+const mockWindows = t => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { ...descriptor, value: 'win32' })
+  t.after(() => Object.defineProperty(process, 'platform', descriptor))
+}
+
+test('package selection isolates installed, folder and single-file editions across every Windows architecture/runtime', async t => {
+  mockWindows(t)
   const names = []
   for (const win7 of [false, true]) for (const arch of ['x64', 'x86', 'arm64', 'x86_64']) {
     for (const suffix of ['Setup.exe', 'portable.exe']) names.push(`LX-M.Music-v9.0.0-${win7 ? 'win7_' : ''}${arch}-${suffix}`)
@@ -49,7 +56,8 @@ test('unknown architecture labels and ambiguous bundles fail closed, while x86_6
   assert.equal(getWindowsUpdatePriority('LX-M-x64-Setup.exe', { edition: 'development', arch: 'x64', win7: false }), 0)
 })
 
-test('an unavailable matching edition never falls through to another edition or the normal/Win7 lane', async() => {
+test('an unavailable matching edition never falls through to another edition or the normal/Win7 lane', async t => {
+  mockWindows(t)
   const api = load({
     './ipc': { getUpdateRuntime: async() => ({ edition: 'portable', arch: 'x64', win7: true }) },
     './request': { httpGet: (_, __, reply) => reply(null, { statusCode: 200 }, { tag_name: 'v9.0.0', assets: [{ name: 'LX-M-x64-Setup.exe' }, { name: 'LX-M-win_x64-green.7z' }] }) },

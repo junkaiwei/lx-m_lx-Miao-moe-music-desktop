@@ -166,7 +166,7 @@ test('update choices require a click, show progress, cancel downloads and silent
   await manual().click()
   await auto().waitFor({ state: 'hidden' })
   assert.equal(responses.length, 0)
-  assert.deepEqual(await page.evaluate(() => window.__updateTestOpenedUrls), ['https://github.com/Miao-moe/lx-m_lx-Miao-moe-music-desktop/releases'])
+  assert.deepEqual(await page.evaluate(() => window.__updateTestOpenedUrls), ['https://github.com/junkaiwei/lx-m_lx-Miao-moe-music-desktop/releases'])
 
   await show()
   await auto().click()

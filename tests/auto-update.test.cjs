@@ -313,13 +313,17 @@ test('Windows chooses the matching Setup, never a portable or another architectu
   ].map(name => ({ name, browser_download_url: 'https://example.test/' + name }))
   for (const [arch, expected] of [['x64', fileName], ['ia32', 'LX-M-v9-x86-Setup.exe'], ['arm64', 'LX-M-v9-arm64-Setup.exe']]) {
     const api = loadSource('src/renderer/utils/update.js', {
-      './request': { httpGet: (_url, _options, callback) => callback(null, { statusCode: 200 }, { tag_name: 'v9.0.0', body: '## unchanged Release', assets }) },
+      './request': { httpGet: (url, _options, callback) => {
+        assert.equal(url, 'https://api.github.com/repos/junkaiwei/lx-m_lx-Miao-moe-music-desktop/releases/latest')
+        callback(null, { statusCode: 200 }, { tag_name: 'v9.0.0', body: '## unchanged Release', assets })
+      } },
       '@common/utils/update': assetUtils,
       './ipc': { getUpdateRuntime: async() => ({ edition: 'installed', arch, win7: false }) },
     }, { platform: 'win32', arch })
     const result = await api.getVersionInfo()
     assert.equal(result.fileName, expected)
     assert.equal(result.desc, '## unchanged Release')
+    assert.equal(api.RELEASE_PAGE, 'https://github.com/junkaiwei/lx-m_lx-Miao-moe-music-desktop/releases')
   }
   assert.equal(assetUtils.getWindowsSetupPriority('LX-M-v9-x86_64-Setup.exe', 'x64'), 1)
   assert.equal(assetUtils.getWindowsSetupPriority('LX-M-v9-x86_64-Setup.exe', 'ia32'), 1)

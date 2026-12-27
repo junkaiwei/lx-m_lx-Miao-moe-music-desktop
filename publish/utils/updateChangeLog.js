@@ -1,60 +1,53 @@
 const fs = require('fs')
+const path = require('path')
 const { jp, formatTime } = require('./index')
-const pkgDir = '../../package.json'
-const pkg = require(pkgDir)
-const version = require('../version.json')
-const chalk = require('chalk')
-const pkg_bak = JSON.stringify(pkg, null, 2)
-const version_bak = JSON.stringify(version, null, 2)
-const changelogPath = jp('../../CHANGELOG.md')
-const { parseChangelog } = require('./parseChangelog')
 
-// const md_renderer = markdownStr => new (require('markdown-it'))({
-//   html: true,
-//   linkify: true,
-//   typographer: true,
-//   breaks: true,
-// }).render(markdownStr)
-
-const getPrevVer = () => parseChangelog(fs.readFileSync(changelogPath, 'utf-8').toString()).then(versions => {
-  if (!versions.length) throw new Error('CHANGELOG 无法解析到版本号')
-  return versions[0].version
-})
-
-const updateChangeLog = async(newVerNum, newChangeLog) => {
-  let changeLog = fs.readFileSync(changelogPath, 'utf-8')
-  const prevVer = await getPrevVer()
-  const log = `## [${newVerNum}](${pkg.repository.url.replace(/^git\+(http.+)\.git$/, '$1')}/compare/v${prevVer}...v${newVerNum}) - ${formatTime()}\n\n${newChangeLog}`
-  fs.writeFileSync(changelogPath, changeLog.replace(/(## \[(?:\d+\.))/, log + '\n$1'), 'utf-8')
+const root = jp('../..')
+const repo = 'https://github.com/junkaiwei/lx-m_lx-Miao-moe-music-desktop'
+const read = file => fs.readFileSync(path.join(root, file), 'utf8')
+const versionPattern = /^\d+\.\d+\.\d+$/
+const compare = (a, b) => {
+  const x = a.split('.').map(Number), y = b.split('.').map(Number)
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]
 }
 
-// const renderChangeLog = md => md_renderer(md)
+module.exports = (newVerNum, date = formatTime()) => {
+  const pkg = JSON.parse(read('package.json'))
+  const version = JSON.parse(read('publish/version.json'))
+  const newVersion = newVerNum || pkg.version
+  if (!versionPattern.test(newVersion)) throw new Error('正式版本号必须是 x.y.z')
+  if (compare(newVersion, pkg.version) < 0) throw new Error('正式版本号不能低于当前版本')
+  const notes = read('publish/changeLog.md').trim()
+  if (!notes) throw new Error('publish/changeLog.md 不能为空')
 
+  const changes = read('CHANGELOG.md')
+  const headings = [...changes.matchAll(/^## \[(\d+\.\d+\.\d+)\].*$/gm)]
+  const previous = headings.find(h => compare(h[1], newVersion) < 0)
+  const same = headings.find(h => h[1] === newVersion)
+  const header = `## [${newVersion}](${repo}/releases/tag/v${newVersion}) - ${date}`
+  // Retain historical entries older than this fork's release; do not import newer upstream version numbers.
+  const intro = headings.length ? changes.slice(0, headings[0].index) : changes
+  const history = previous ? changes.slice(previous.index).trimEnd() : ''
+  const existingDate = same?.[0].match(/ - (\d{4}-\d{2}-\d{2})$/)?.[1]
+  const logHeader = existingDate && headings[0]?.[1] === newVersion ? header.replace(/\d{4}-\d{2}-\d{2}$/, existingDate) : header
+  const nextLog = [intro.trimEnd(), logHeader + '\n\n' + notes, history].filter(Boolean).join('\n\n') + '\n'
 
-module.exports = async newVerNum => {
-  if (!newVerNum) newVerNum = pkg.version
-  const newMDChangeLog = fs.readFileSync(jp('../changeLog.md'), 'utf-8')
-  // const newChangeLog = renderChangeLog(newMDChangeLog)
-  version.history.unshift({
-    version: version.version,
-    desc: version.desc,
-  })
-  version.version = newVerNum
-  version.desc = newMDChangeLog.replace(/(?:^|(\n))#{1,6} (.+)\n/g, '$1$2').trim()
-  pkg.version = newVerNum
-
-  console.log(chalk.blue('new version: ') + chalk.green(newVerNum))
-
-  fs.writeFileSync(jp('../version.json'), JSON.stringify(version) + '\n', 'utf-8')
-
-  fs.writeFileSync(jp(pkgDir), JSON.stringify(pkg, null, 2) + '\n', 'utf-8')
-
-  await updateChangeLog(newVerNum, newMDChangeLog)
-
-  return {
-    pkg_bak,
-    version_bak,
-    // changeLog: newChangeLog,
+  const oldEntries = [{ version: version.version, desc: version.desc }, ...version.history]
+  const seen = new Set()
+  version.history = oldEntries.filter(entry => versionPattern.test(entry.version) && compare(entry.version, newVersion) < 0 && !seen.has(entry.version) && seen.add(entry.version))
+  version.version = newVersion
+  version.desc = notes.replace(/(?:^|\n)#{1,6} (.+)\n/g, '\n$1\n').trim()
+  pkg.version = newVersion
+  const files = {
+    'package.json': JSON.stringify(pkg, null, 2) + '\n',
+    'publish/version.json': JSON.stringify(version) + '\n',
+    'CHANGELOG.md': nextLog,
   }
+  for (const name of ['package-lock.json', 'build-config/win7/package-lock.json']) {
+    const lock = JSON.parse(read(name))
+    lock.version = lock.packages[''].version = newVersion
+    files[name] = JSON.stringify(lock, null, 2) + '\n'
+  }
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(root, name), content, 'utf8')
+  console.log('版本及更新日志已更新：' + newVersion)
 }
-

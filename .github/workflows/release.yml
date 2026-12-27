@@ -5,45 +5,53 @@ on:
     branches:
       - master
 
+permissions:
+  contents: write
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
+
 env:
   IS_CI: 'true'
+  EP_DRAFT: 'true'
 
 jobs:
-  # CheckCode:
-  #   name: Lint Code
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - name: Check out git repository
-  #       uses: actions/checkout@v6
+  Prepare:
+    if: github.repository == 'junkaiwei/lx-m_lx-Miao-moe-music-desktop'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check version and prepare draft
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          node publish "$version"
+          git diff --exit-code
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-  #     - name: Install Node.js
-  #       uses: actions/setup-node@v4
-  #       with:
-  #         node-version: 20
-
-  #     - name: Cache file
-  #       uses: actions/cache@v4
-  #       with:
-  #         path: |
-  #           node_modules
-  #           $HOME/.cache/electron
-  #           $HOME/.cache/electron-builder
-  #           $HOME/.npm/_prebuilds
-  #         key: ${{ runner.os }}-build-caches-${{ hashFiles('**/package-lock.json') }}
-  #         restore-keys: |
-  #           ${{ runner.os }}-build-
-
-  #     - name: Install Dependencies
-  #       run: |
-  #         npm ci
-
-  #     - name: Lint src code
-  #       run: npm run lint
+          tag_commit=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)
+          if [[ -n "$tag_commit" && "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "Tag $tag belongs to a different commit"; exit 1
+          fi
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s --arg tag "$tag" '[.[][] | select(.tag_name == $tag or .tag_name == ($tag | ltrimstr("v")))]')
+          if [[ $(jq 'length' <<< "$releases") == 0 ]]; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file publish/changeLog.md --draft
+          elif ! jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" 'length == 1 and .[0].tag_name == $tag and .[0].draft and .[0].target_commitish == $sha' <<< "$releases" >/dev/null; then
+            echo "Release $tag already exists for a different commit or is published"; exit 1
+          fi
 
   Windows:
     name: Windows
     runs-on: windows-latest
-    # needs: CheckCode
+    needs: Prepare
     steps:
       - name: Check out git repository
         uses: actions/checkout@v6
@@ -72,8 +80,7 @@ jobs:
           npm run publish:win:setup:arm64
           npm run publish:win:setup:x64
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BT_TOKEN: ${{ secrets.BT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Generate file MD5
         run: |
@@ -84,7 +91,7 @@ jobs:
   Windows_7:
     name: Windows_7
     runs-on: windows-latest
-    # needs: CheckCode
+    needs: Prepare
     steps:
       - name: Check out git repository
         uses: actions/checkout@v6
@@ -108,8 +115,7 @@ jobs:
           npm run publish:win7:setup:x86
           npm run publish:win7:7z:x86
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BT_TOKEN: ${{ secrets.BT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Generate file MD5
         run: |
@@ -119,7 +125,7 @@ jobs:
   Mac:
     name: Mac
     runs-on: macos-latest
-    # needs: CheckCode
+    needs: Prepare
     steps:
       - name: Check out git repository
         uses: actions/checkout@v6
@@ -148,8 +154,7 @@ jobs:
           npm run publish:mac:dmg
           npm run publish:mac:dmg:arm64
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BT_TOKEN: ${{ secrets.BT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Generate file MD5
         run: |
@@ -159,7 +164,7 @@ jobs:
   Linux:
     name: Linux
     runs-on: ubuntu-latest
-    # needs: CheckCode
+    needs: Prepare
     steps:
       - name: Install package
         run: sudo apt-get update && sudo apt-get install -y rpm libarchive-tools
@@ -192,10 +197,49 @@ jobs:
           npm run publish:linux:rpm
           npm run publish:linux:pacman
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BT_TOKEN: ${{ secrets.BT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Generate file MD5
         run: |
           cd build
           md5sum *.deb *.rpm *.pacman *.AppImage
+
+
+  Publish:
+    needs: [Prepare, Windows, Windows_7, Mac, Linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify release assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.Prepare.outputs.tag }}
+        shell: bash
+        run: |
+          gh release view "$TAG" --json assets,isDraft,targetCommitish > release.json
+          node <<'NODE'
+          const release = require('./release.json')
+          if (!release.isDraft || release.targetCommitish !== process.env.GITHUB_SHA) throw new Error('Release is not the draft for this build')
+          const version = process.env.TAG.slice(1)
+          const prefix = 'LX-M-Music'
+          const expected = [
+            ...['x64', 'arm64'].flatMap(arch => [
+              `${prefix}-v${version}-${arch}-Setup.exe`,
+              `${prefix}-v${version}-win_${arch}-green.7z`,
+            ]),
+            ...['x64', 'x86'].flatMap(arch => [
+              `${prefix}-v${version}-win7_${arch}-Setup.exe`,
+              `${prefix}-v${version}-win7_${arch}-green.7z`,
+            ]),
+            ...['x64', 'arm64'].map(arch => `${prefix}-${version}-${arch}.dmg`),
+            ...['amd64', 'arm64', 'armv7l'].map(arch => `${prefix}_${version}_${arch}.deb`),
+            `${prefix}_${version}_x64.AppImage`,
+            `${prefix}-${version}.x64.rpm`,
+            `${prefix}_${version}_x64.pacman`,
+          ]
+          const assets = new Set(release.assets.filter(asset => asset.size > 0 && asset.state === 'uploaded').map(asset => asset.name.replace(/^LX-M[ .-]Music/, prefix)))
+          const missing = expected.filter(name => !assets.has(name))
+          if (missing.length) throw new Error('Missing release assets: ' + missing.join(', '))
+          console.log('All ' + expected.length + ' packages uploaded.')
+          NODE
+          gh release edit "$TAG" --draft=false

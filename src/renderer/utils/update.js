@@ -2,8 +2,9 @@ import { httpGet } from './request'
 import { getWindowsUpdatePriority } from '@common/utils/update'
 import { getUpdateRuntime } from './ipc'
 
-const REPO_OWNER = 'Miao-moe'
+const REPO_OWNER = 'junkaiwei'
 const REPO_NAME = 'lx-m_lx-Miao-moe-music-desktop'
+export const RELEASE_PAGE = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`
 const LATEST_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
 
 const request = async(url, retryNum = 0) => {
