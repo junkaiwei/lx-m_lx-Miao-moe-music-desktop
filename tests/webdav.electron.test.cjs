@@ -12,7 +12,7 @@ const settingsPage = async page => {
   await settled(page)
 }
 
-test('WebDAV UI persists config, syncs all categories, refreshes restored downloads and runs automatic sync outside settings', { timeout: 100000 }, async t => {
+test('WebDAV UI persists config, syncs supported categories, preserves local downloads and runs automatic sync outside settings', { timeout: 100000 }, async t => {
   const dav = await createDAV()
   t.after(() => dav.close())
   let fixture = await launch({ initializeMotion: false, rendererPath: path.resolve('dist/index.html') })
@@ -28,17 +28,17 @@ test('WebDAV UI persists config, syncs all categories, refreshes restored downlo
   await page.locator('#setting_sync_webdav_username').fill(dav.config.username)
   await page.locator('#setting_sync_webdav_password').fill(dav.config.password)
   assert.equal(await page.locator('#setting_sync_webdav_password').getAttribute('type'), 'password')
-  await page.getByRole('button', { name: '测试连接', exact: true }).click()
+  await page.getByRole('button', { name: '测试并保存', exact: true }).click()
   await page.getByRole('status').filter({ hasText: '连接成功' }).waitFor()
   assert.equal(dav.files.size, 0)
   assert.equal(await app.evaluate(() => global.lx.appSetting['sync.webdav.password']), dav.config.password)
 
-  for (const id of ['enable', 'downloadHistory', 'downloadTasks', 'settings', 'dislike']) await toggle(page, id)
+  for (const id of ['enable', 'settings', 'dislike']) await toggle(page, id)
   await page.getByRole('button', { name: '立即同步', exact: true }).click()
-  await page.getByRole('status').filter({ hasText: '上传 5 项' }).waitFor()
+  await page.getByRole('status').filter({ hasText: '上传 3 项' }).waitFor()
   const cloud = JSON.parse(dav.files.get(dav.file)).data
   assert.equal(JSON.parse(dav.files.get(dav.playlistFile)).data.defaultList[0].id, 'wy_ui-local')
-  assert.equal(cloud.downloadTasks[0].status, 'pause')
+  assert(!('downloadTasks' in cloud) && !('downloadHistory' in cloud))
   assert(!dav.files.get(dav.file).includes('fixture-secret-cookie') && !dav.files.get(dav.playlistFile).includes('fixture-secret-cookie'))
 
   // Open the downloads view before restoring so this checks the live renderer cache too.
@@ -51,19 +51,17 @@ test('WebDAV UI persists config, syncs all categories, refreshes restored downlo
   await page.getByRole('button', { name: '从云端下载', exact: true }).click()
   await page.getByText('将用云端数据覆盖本机的以下项目：', { exact: false }).waitFor()
   await page.getByRole('button', { name: '从云端下载', exact: true }).last().click()
-  await page.getByRole('status').filter({ hasText: '下载 5 项' }).waitFor()
+  await page.getByRole('status').filter({ hasText: '下载 3 项' }).waitFor()
   assert.equal(await app.evaluate(() => global.lx.appSetting['player.volume']), 0.25)
   assert.equal(await app.evaluate(() => global.lx.appSetting['sync.webdav.password']), dav.config.password)
   assert.equal(await page.evaluate(() => window.lxData.userLists.find(list => list.id === 'custom-webdav-list')?.name), 'WebDAV 测试歌单')
   const tasks = await app.evaluate(async() => global.lx.worker.dbService.getDownloadList())
-  assert.equal(tasks.find(item => item.id === 'task_remote-task').status, 'pause')
-  assert(tasks.every(item => !item.metadata.filePath && !item.metadata.url))
+  assert.deepEqual(tasks.map(item => item.id).sort(), ['task_ui-history', 'task_ui-task'])
   await route(page, '/download')
-  await page.getByText(/^Song remote-task/).first().waitFor()
-  assert.equal(await page.getByText(/^Song ui-task/).count(), 0)
+  await page.getByText(/^Song ui-task/).first().waitFor()
+  assert.equal(await page.getByText(/^Song remote-task/).count(), 0)
 
   await settingsPage(page)
-  await toggle(page, 'downloadTasks')
   await toggle(page, 'auto')
   await page.locator('#setting_sync_webdav_interval').fill('0')
   await page.locator('#setting_sync_webdav_interval').press('Tab')
@@ -90,9 +88,9 @@ test('WebDAV UI persists config, syncs all categories, refreshes restored downlo
   await settingsPage(fixture.page)
   assert.equal(await fixture.page.locator('#setting_sync_webdav_url').inputValue(), dav.config.url)
   assert.equal(await fixture.page.locator('#setting_sync_webdav_password').inputValue(), dav.config.password)
-  assert.equal(await fixture.page.locator('#setting_sync_webdav_downloadTasks').isChecked(), false)
-  assert.equal(await fixture.page.locator('#setting_sync_webdav_downloadHistory').isChecked(), true)
-  const restoredHistory = await fixture.app.evaluate(async() => (await global.lx.worker.dbService.getDownloadList()).find(task => task.id === 'task_remote-history'))
+  assert.equal(await fixture.page.locator('#setting_sync_webdav_downloadTasks').count(), 0)
+  assert.equal(await fixture.page.locator('#setting_sync_webdav_downloadHistory').count(), 0)
+  const restoredHistory = await fixture.app.evaluate(async() => (await global.lx.worker.dbService.getDownloadList()).find(task => task.id === 'task_ui-history'))
   assert.equal(restoredHistory.progress, 100)
   assert.equal(restoredHistory.status, 'completed')
   assert.deepEqual(fixture.errors, [])

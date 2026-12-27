@@ -49,7 +49,7 @@ async function run(mode) {
       const privateList = { id: 'userlist_wy_sync_cookie', name: 'Private Cookie', locationUpdateTime: null, list: [song('private')] }
       if (mode === 'webdav-private') list.listDataOverwrite({ ...initial, userList: [privateList] })
       await dislike.dislikeInfoOverwrite('before rule')
-      const sections = ['playlists', 'downloadTasks', 'dislike', 'settings']
+      const sections = ['playlists', 'dislike', 'settings']
       const captured = backup.webdavRead(sections)
       if (mode === 'webdav-private') assert.deepEqual(captured.data.playlists.userList.map(item => item.id), [privateList.id])
       const incoming = { playlists: { ...initial, defaultList: [song('after')] }, downloadTasks: [task('after')], dislike: 'after rule' }
@@ -76,7 +76,7 @@ async function run(mode) {
         assert.deepEqual(list.getAllUserList().map(item => item.id), [privateList.id])
         assert.equal(list.getListMusics(privateList.id)[0].id, 'wy_private')
       }
-      assert.deepEqual(download.getDownloadList().map(task => task.id), [success ? 'task_after' : 'task_before'])
+      assert.deepEqual(download.getDownloadList().map(task => task.id), ['task_before'])
       assert.equal(dislike.getDislikeListInfo().rules, success ? 'after rule' : 'before rule')
       assert.equal(await fs.readFile(path.join(root, 'config_v2.json'), 'utf8'), success ? 'new config' : 'old config')
       assert.equal(await fs.readFile(path.join(root, 'sound_effect.json'), 'utf8'), success ? 'new presets' : 'old presets')

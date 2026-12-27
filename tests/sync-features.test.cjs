@@ -90,6 +90,8 @@ test('F05/F06/F11: cookie synchronization respects inclusion/exclusion and repor
     './cookieManager': { COOKIE_SOURCES: ['wy'], SOURCE_NAME: { wy: '网易云' }, getCookie: () => 'fixture-cookie', hasCookie: () => true, isCookieRecognized: () => true },
     './cookiePlaylistApi': { getRemotePlaylists: async() => { if (failLookup) throw Error('lookup unavailable'); return ['one', 'two', 'three'].map(id => ({ id, name: id })) }, getRemoteSongs: async(source, cookie, list) => { reads.push(list.id); return [{ id: list.id }] } },
     './playlistWriteback': { refreshBoundPlaylist: async(id, read, apply) => apply(await read()) },
+    './ipc': { getQQLoginContext: async() => { assert.fail('QQ IPC should not run during NetEase sync') } },
+    './qqAccount': { qqCookieTag: () => { assert.fail('QQ cookie should not be parsed during NetEase sync') } },
   })
   const sync = load('src/renderer/utils/cookieSync.ts').syncCookiePlaylists
   assert.equal((await sync('wy')).listCount, 2)
