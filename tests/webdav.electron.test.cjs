@@ -28,7 +28,7 @@ test('WebDAV UI persists config, syncs supported categories, preserves local dow
   await page.locator('#setting_sync_webdav_username').fill(dav.config.username)
   await page.locator('#setting_sync_webdav_password').fill(dav.config.password)
   assert.equal(await page.locator('#setting_sync_webdav_password').getAttribute('type'), 'password')
-  await page.getByRole('button', { name: '测试连接', exact: true }).click()
+  await page.getByRole('button', { name: '测试并保存', exact: true }).click()
   await page.getByRole('status').filter({ hasText: '连接成功' }).waitFor()
   assert.equal(dav.files.size, 0)
   assert.equal(await app.evaluate(() => global.lx.appSetting['sync.webdav.password']), dav.config.password)
