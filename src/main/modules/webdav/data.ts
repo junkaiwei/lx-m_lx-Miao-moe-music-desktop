@@ -19,6 +19,21 @@ const deviceSettings = new Set([
   'list.columnWidths', 'ui.sidebar.width',
   'ui.myListSidebar.width', 'ui.myListSidebar.collapsed',
   'ui.leaderboardSidebar.width', 'ui.leaderboardSidebar.collapsed', 'ui.settingSidebar.width',
+  'player.volume', 'player.maxVolume', 'player.isMute',
+  'player.isMaxOutputChannelCount', 'player.soundEffect.convolution.mainGain', 'player.soundEffect.convolution.sendGain',
+  'common.font', 'common.fontSize', 'playDetail.useAppFont',
+  'playDetail.style.fontSize', 'desktopLyric.enable', 'desktopLyric.isLock',
+  'desktopLyric.isLockScreen', 'desktopLyric.isAlwaysOnTop', 'desktopLyric.isAlwaysOnTopLoop',
+  'desktopLyric.isShowTaskbar', 'desktopLyric.style.font', 'desktopLyric.style.fontSize',
+  'desktopLyric.style.lineGap', 'desktopLyric.style.opacity', 'desktopLyric.backgroundOpacity',
+  'miniPlayer.enable', 'miniPlayer.isLock', 'miniPlayer.isLockScreen',
+  'miniPlayer.isAlwaysOnTop', 'miniPlayer.isAlwaysOnTopLoop', 'miniPlayer.isShowTaskbar',
+  'miniPlayer.backgroundOpacity', 'common.startInFullscreen', 'common.controlBtnPosition',
+  'ui.windowControlsEnabled', 'ui.windowControlStyle', 'ui.windowControlsIconMode',
+  'ui.macosTitleBar', 'tray.enable', 'tray.themeId',
+  'player.isShowTaskProgess', 'player.isShowStatusBarLyric', 'download.maxDownloadNum',
+  'download.rateLimit', 'download.maxTaskSizeMiB', 'download.maxBatchSizeMiB',
+  'download.autoResume', 'player.waitPlayEndStopTime',
 ])
 
 const themeKeys = ['theme.id', 'theme.lightId', 'theme.darkId'] as const
@@ -26,7 +41,7 @@ export const ignoreSettingKey = (key: string) => themeKeys.some(item => item ===
 export const filterIgnoredSettings = (settings: Partial<LX.AppSetting> | undefined, ignored: readonly string[]) => settings === undefined || !ignored.length ? settings :
   Object.fromEntries(Object.entries(settings).filter(([key]) => !ignored.includes(ignoreSettingKey(key)))) as Partial<LX.AppSetting>
 
-export const mergeIgnoredCloudSettings = (local: Partial<LX.AppSetting>, remote: Partial<LX.AppSetting> | undefined) =>
+export const mergeCloudSettings = (local: Partial<LX.AppSetting>, remote: Partial<LX.AppSetting> | undefined) =>
   ({ ...remote, ...local })
 
 export const canIgnoreSetting = (key: string) => Object.hasOwn(defaultSetting, key) &&

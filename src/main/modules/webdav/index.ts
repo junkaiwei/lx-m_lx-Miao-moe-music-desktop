@@ -6,7 +6,7 @@ import { serializePublicConfig } from '@main/utils/credentials'
 import { STORE_NAMES } from '@common/constants'
 import { playlistDiff, SYNC_DIFF_PLAYLIST_SCOPE } from '@common/syncDiff'
 import { createClient, resolveConfig, type RemoteFile } from './client'
-import { hash, filterIgnoredSettings, mergeIgnoredCloudSettings, canIgnoreSetting, ignoreSettingKey, settingConflicts, normalizeData, normalizePlaylists, parseSnapshot, selectedSections, SECTIONS, validateData } from './data'
+import { hash, filterIgnoredSettings, mergeCloudSettings, canIgnoreSetting, ignoreSettingKey, settingConflicts, normalizeData, normalizePlaylists, parseSnapshot, selectedSections, SECTIONS, validateData } from './data'
 import { planPlaylists, planSync, type Baseline } from './plan'
 import { WebDAVError } from './errors'
 import { errorForTransport, getErrorInfo } from '@common/utils/errorMessage'
@@ -787,10 +787,10 @@ export const runWebDAV = async(operation: LX.WebDAV.Operation, resolution?: LX.W
             }
             if (unchanged.length) {
               const values = Object.fromEntries(unchanged.map(section => [section, local[section]]))
-              if (unchanged.includes('settings') && ignored.length) values.settings = mergeIgnoredCloudSettings(local.settings!, remote.data.settings)
+              if (unchanged.includes('settings')) values.settings = mergeCloudSettings(local.settings!, remote.data.settings)
               const snapshot: LX.WebDAV.Snapshot = { ...remote, updatedAt: Date.now(), data: { ...remote.data, ...values } }
               const file = await client().write(JSON.stringify(snapshot), remoteFile, checkUpload)
-              cached = { identity: cacheIdentity, file, snapshot, normalized: { ...normalized, ...values, ...(unchanged.includes('settings') && ignored.length ? normalizeData(snapshot.data, ['settings']) : {}) }, validated, hashes: { ...cached?.hashes, ...Object.fromEntries(unchanged.map(section => [section, localHashes[section]])) } }
+              cached = { identity: cacheIdentity, file, snapshot, normalized: { ...normalized, ...values, ...(unchanged.includes('settings') ? normalizeData(snapshot.data, ['settings']) : {}) }, validated, hashes: { ...cached?.hashes, ...Object.fromEntries(unchanged.map(section => [section, localHashes[section]])) } }
               result.uploaded.push(...unchanged)
               await completed(unchanged)
             }
