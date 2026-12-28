@@ -584,18 +584,33 @@ test('visible setting labels and option values reuse keys available in every loc
   const source = fs.readFileSync('src/renderer/views/Setting/components/SettingSync/SyncWebDAV.vue', 'utf8')
   const code = source.slice(source.indexOf('const settingLabels:'), source.indexOf('const ignoredKeys:') < 0 ? source.indexOf('const ignoredKeys =') : source.indexOf('const ignoredKeys:'))
   const compiled = ts.transpileModule(code + '\nreturn { settingLabels, settingOptions, settingName, settingValue }', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  const load = loadTypescript()
+  const defaults = load('src/common/defaultSetting.ts').default
+  const { portableSettings, ignoreSettingKey } = load('src/main/modules/webdav/data.ts')
+  const { SIDEBAR_ITEMS } = load('src/common/sidebar.ts')
+  const langList = [{ locale: 'zh-cn', name: '简体中文' }, { locale: 'zh-tw', name: '繁體中文' }, { locale: 'en-us', name: 'English' }]
+  const themeInfo = { userThemes: [{ id: 'user_theme_test', name: 'Custom theme' }] }
   for (const locale of ['zh-cn', 'zh-tw', 'en-us']) {
     const dict = JSON.parse(fs.readFileSync('src/lang/' + locale + '.json', 'utf8'))
     const t = (key, params) => dict[key]?.replace('{num}', params?.num ?? '') ?? key
-    const { settingLabels, settingOptions, settingName, settingValue } = new Function('t', 'appSetting', compiled)(t, { 'player.startupAutoPlay': true })
+    const { settingLabels, settingOptions, settingName, settingValue } = new Function('t', 'appSetting', 'langList', 'themeInfo', 'SIDEBAR_ITEMS', compiled)(t, defaults, langList, themeInfo, SIDEBAR_ITEMS)
     for (const key of [...Object.values(settingLabels), ...Object.values(settingOptions).flatMap(Object.values)]) assert(Object.hasOwn(dict, key), locale + ': ' + key)
-    assert(Object.keys(settingLabels).length >= 120)
+    for (const key of new Set(Object.keys(portableSettings(defaults)).map(ignoreSettingKey))) {
+      assert.notEqual(settingName(key), key, locale + ': unmapped portable setting ' + key)
+    }
+    assert.equal(settingValue('common.langId', 'zh-cn'), '简体中文')
+    assert.equal(settingValue('common.langId', 'null'), dict.default)
+    assert.equal(settingValue('theme.id', 'auto / green / user_theme_test'), [dict.theme_auto, dict.theme_green, 'Custom theme'].join(' / '))
+    assert.equal(settingValue('theme.id', 'unknown-theme'), 'unknown-theme')
+    assert.equal(settingValue('ui.sidebar.order', 'Home,Search'), [dict.home, dict.search].join(dict.sync_diff__list_separator))
+    assert.equal(settingName('ui.windowControlStyle'), 'ui.windowControlStyle')
+    assert.equal(settingName('ui.windowControlsIconMode'), 'ui.windowControlsIconMode')
     assert.equal(settingName('player.playQuality'), dict.setting__play_playQuality)
     assert.equal(settingName('desktopLyric.direction'), dict.setting__desktop_lyric_direction)
     assert.equal(settingName('ui.animationSpeed'), dict.setting__advanced_ui_anim_speed)
     assert.equal(settingName('experimental.enable'), dict.setting__experimental_enable_label)
     assert.equal(settingName('experimental.newHome'), dict.setting__experimental_new_home)
-    assert.equal(settingName('ui.macosTitleBar'), dict.setting__experimental_macos_title_bar)
+    assert.equal(settingName('ui.macosTitleBar'), 'ui.macosTitleBar')
     assert.equal(settingValue('player.togglePlayMethod', 'listLoop'), dict.player__play_toggle_mode_list_loop)
     assert.equal(settingValue('player.startupAutoPlay', 'true'), dict.smart_playlist__yes)
     assert.equal(settingName('unknown.hiddenKey'), 'unknown.hiddenKey')
