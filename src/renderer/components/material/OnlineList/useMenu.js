@@ -2,6 +2,7 @@ import { computed, ref, reactive, nextTick } from '@common/utils/vueTools'
 import musicSdk from '@renderer/utils/musicSdk'
 import { useI18n } from '@renderer/plugins/i18n'
 import { hasDislike } from '@renderer/core/dislikeList'
+import { canDownloadFromSource } from '@renderer/core/downloadLoadBalance'
 
 export default ({
   props,
@@ -73,14 +74,14 @@ export default ({
     itemMenuControl.sourceDetail = !!musicSdk[musicInfo.source]?.getMusicDetailPageUrl
     // this.listMenu.itemMenuControl.play =
     //   this.listMenu.itemMenuControl.playLater =
-    itemMenuControl.download = assertApiSupport(musicInfo.source)
+    itemMenuControl.download = canDownloadFromSource(musicInfo.source)
 
     itemMenuControl.dislike = !hasDislike(musicInfo)
 
     if (props.checkApiSource) {
       itemMenuControl.playLater =
       itemMenuControl.play =
-        itemMenuControl.download
+        assertApiSupport(musicInfo.source)
     }
 
     menuLocation.x = event.pageX

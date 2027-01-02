@@ -30,6 +30,7 @@ const plain = value => JSON.parse(JSON.stringify(value))
 test('Kuwo recommendation groups include unlabeled playlists and omit artists and other card types', () => {
   const sdk = load('src/renderer/utils/musicSdk/kw/songList.js', {
     '../../request': {}, '../../index': {}, './util': {}, './album': {},
+    './qualityMap': require('./helpers/load-typescript.cjs')()('src/renderer/utils/musicSdk/kw/qualityMap.js'),
   }).default
   const cards = ['songlist', 'list', 'album', 'artist', 'radio'].map((type, id) => ({ type, id, digest: id + 5, name: type }))
   const result = sdk.filterList2([{ list: cards }, { label: 'empty' }])
@@ -57,22 +58,25 @@ test('Kugou Android search preserves the original title, version suffix and albu
   assert.equal(tools.toOldMusicInfo(converted).albumAudioId, 999)
 })
 
-test('QQ playlist detail switches to uniform_get_Dissinfo when the old response has no usable cdlist', async() => {
+test('QQ playlist detail retries the old endpoint twice before uniform_get_Dissinfo when cdlist is unusable', async() => {
   for (const oldBody of [{ code: 0, subcode: 1 }, { code: 0, subcode: 0, cdlist: [] }]) {
     const calls = []
     const sdk = load('src/renderer/utils/musicSdk/tx/songList.js', {
       '../../index': { ...common, decodeName: value => value, formatPlayCount: String }, '../utils': {},
+      '../../cookieManager': { getCookie: () => '', getCookieValue: () => null },
+      '../../playlistDescription': require('./helpers/load-typescript.cjs')()('src/renderer/utils/playlistDescription.ts'),
       '../../request': { httpFetch: (url, options) => {
         calls.push({ url, options })
-        return { promise: Promise.resolve({ body: calls.length === 1 ? oldBody : { code: 0, req_1: { code: 0, data: {
+        return { promise: Promise.resolve({ body: calls.length <= 3 ? oldBody : { code: 0, req_1: { code: 0, data: {
           songlist: [], total_song_num: 0, dirinfo: { title: 'Playlist', picurl: 'cover', desc: 'one<br>two', host_nick: 'Author', listennum: 3 },
         } } } }) }
       } },
     }).default
     const result = await sdk.getListDetail('123456789')
-    assert.equal(calls.length, 2)
-    assert.equal(calls[1].options.body.req_1.method, 'uniform_get_Dissinfo')
-    assert.equal(calls[1].options.body.req_1.param.disstid, 123456789)
+    assert.equal(calls.length, 4)
+    assert(calls.slice(0, 3).every(call => call.url.includes('fcg_ucc_getcdinfo_byids_cp.fcg')))
+    assert.equal(calls[3].options.body.req_1.method, 'uniform_get_Dissinfo')
+    assert.equal(calls[3].options.body.req_1.param.disstid, 123456789)
     assert.equal(result.info.name, 'Playlist')
     assert.equal(result.info.desc, 'one\ntwo')
     assert.equal(result.total, 0)

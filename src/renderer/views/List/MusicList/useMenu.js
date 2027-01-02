@@ -2,11 +2,11 @@ import { computed, ref, shallowReactive, reactive, nextTick } from '@common/util
 import musicSdk from '@renderer/utils/musicSdk'
 import { useI18n } from '@renderer/plugins/i18n'
 import { hasDislike } from '@renderer/core/dislikeList'
+import { canDownloadFromSource } from '@renderer/core/downloadLoadBalance'
 import { canEditLocalMusic } from '@root/optional-plugins/audio-tag-editor/actions'
 import { editor } from '@root/optional-plugins/audio-tag-editor/session'
 
 export default ({
-  assertApiSupport,
   emit,
 
   handleShowDownloadModal,
@@ -114,7 +114,7 @@ export default ({
     itemMenuControl.editTags = canEditLocalMusic(musicInfo)
     // itemMenuControl.play =
     //   itemMenuControl.playLater =
-    itemMenuControl.download = assertApiSupport(musicInfo.source) && musicInfo.source != 'local'
+    itemMenuControl.download = canDownloadFromSource(musicInfo.source)
 
     itemMenuControl.dislike = !hasDislike(musicInfo)
 

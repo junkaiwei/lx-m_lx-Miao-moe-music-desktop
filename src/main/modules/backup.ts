@@ -4,15 +4,19 @@ import { randomUUID } from 'node:crypto'
 import { ipcMain } from 'electron'
 import { assertIpcRequest } from '@main/utils/ipcPolicy'
 import { errorForTransport } from '@common/utils/errorMessage'
-import { BACKUP_COMPAT_KINDS, BACKUP_IPC, BACKUP_SECTIONS, BackupError, buildCompatExport, preferenceFile, validateBackupData, type BackupCompatKind, type BackupData, type BackupPreview, type BackupSection } from '@common/backup'
+import { BACKUP_COMPAT_KINDS, BACKUP_IPC, BACKUP_SECTIONS, BackupError, backupSectionCounts, backupSourceSections, buildCompatExport, mergeBackupSettings, preferenceFile, validateBackupData, type BackupCompatKind, type BackupData, type BackupPreview, type BackupSection, type BackupSourceSection } from '@common/backup'
 import { LIST_IDS, STORE_NAMES } from '@common/constants'
 import { readFileLimited, saveLxConfigFile } from '@common/utils/nodejs'
 import getStore, { withStoreExclusive, protectStoreRecovery } from '@main/utils/store'
 import { mergeSetting } from '@main/utils'
-import { serializePublicConfig } from '@main/utils/credentials'
+import { serializePublicConfig, writeProtectedConfig } from '@main/utils/credentials'
 import { getPluginManager, notifyPluginBackupRestored } from './optionalPlugins'
 import { getWebContents } from './winMain/main'
 import type { BackupFile } from '@main/worker/dbService/backup'
+import type { MusicFreeRecord } from '@common/musicFree'
+import { COOKIE_PLATFORMS, normalizeCookies, normalizeMusicFreeRecords, normalizeUserApis, type CookieValues } from '@common/portableData'
+import { getUserApisForSync, replaceUserApisForSync } from './userApi/utils'
+import { listMusicFreeRecordsForSync, replaceMusicFreeRecordsForSync } from './musicFree'
 
 const handle = (name: string, listener: (event: Electron.IpcMainInvokeEvent, params: any) => unknown) => {
   ipcMain.handle(name, async(event, params) => {
@@ -30,6 +34,31 @@ const preferences = async() => {
     result[file.name] = JSON.parse((await readFileLimited(path.join(directory, file.name), 1024 * 1024)).toString('utf8'))
   }
   return result
+}
+
+const readCookieValues = (setting: Partial<LX.AppSetting>): CookieValues =>
+  Object.fromEntries(COOKIE_PLATFORMS.map(platform => [platform, setting[`cookie.${platform}`] ?? ''])) as CookieValues
+
+// Source writes own their locks and return compensation for the actual records replaced.
+const replaceSource = async(section: BackupSourceSection, value: BackupData[BackupSourceSection]) => {
+  return section === 'userApi'
+    ? replaceUserApisForSync(value as LX.UserApi.UserApiInfoFull[])
+    : replaceMusicFreeRecordsForSync(value as MusicFreeRecord[])
+}
+type AppliedSource = Awaited<ReturnType<typeof replaceSource>> & { section: BackupSourceSection }
+const rollbackSources = async(sources: AppliedSource[]) => {
+  let failed = false
+  for (const source of sources) {
+    try { await source.rollback() } catch { failed = true }
+  }
+  return failed
+}
+const rollbackFailed = (error: unknown): never => {
+  protectStoreRecovery(error instanceof Error ? error : new Error(String(error)))
+  throw new BackupError('rollback_failed')
+}
+const notify = (action: () => void) => {
+  try { action() } catch (error) { console.error('Backup committed notification failed', errorForTransport(error)) }
 }
 
 export default () => {
@@ -68,14 +97,7 @@ export default () => {
       previewOwner.once('destroyed', clearPreview)
       previewTimer = setTimeout(clearPreview, 15 * 60_000)
       previewTimer.unref()
-      const counts: BackupPreview['counts'] = {}
-      for (const section of BACKUP_SECTIONS) {
-        if (data[section] === undefined) continue
-        counts[section] = section === 'plugins'
-          ? new Set([...Object.keys(data.plugins!.enabled), ...Object.keys(data.plugins!.preferences).map(name => name.replace(/\.json$/, ''))]).size
-          : section === 'library' ? data.library!.versions.length + data.library!.listening.length + Object.keys(data.library!.preferences.lists).length
-            : section === 'settings' ? Object.keys(data.settings ?? {}).length : (data[section] as unknown[]).length
-      }
+      const counts = backupSectionCounts(data)
       return { token, filename: path.basename(filename), createdAt, counts, playlists: (data.playlists ?? []).map(list => ({ id: list.id, name: list.name, count: list.list.length })) }
     })
   })
@@ -95,13 +117,20 @@ export default () => {
       }
       const data = await withStoreExclusive(async() => getPluginManager().withBackupRegistry(async registry => {
         const data: BackupData = params.kind === 'settings' ? {} : await global.lx.worker.dbService.backupRead()
-        if (params.kind !== 'playlists') data.settings = getStore(STORE_NAMES.APP_SETTINGS).get<LX.AppSetting>('setting') ?? { ...global.lx.appSetting }
+        const settings = getStore(STORE_NAMES.APP_SETTINGS).get<LX.AppSetting>('setting') ?? { ...global.lx.appSetting }
+        if (params.kind !== 'playlists') data.settings = settings
         if (params.kind === 'all') {
           data.plugins = {
             enabled: Object.fromEntries(Object.entries(registry).filter(([, entry]) => !!entry).map(([id, entry]) => [id, entry!.enabled !== false])),
             preferences: await preferences(),
             soundEffect: getStore(STORE_NAMES.SOUND_EFFECT).snapshot(),
           }
+          // Account cookies and complete source records (including plaintext
+          // scripts and MusicFree variables) are only part of "all data".
+          // Settings-only and the compatible v2 exports stay settings-only.
+          data.cookies = readCookieValues(settings)
+          data.userApi = await getUserApisForSync()
+          data.musicfree = await listMusicFreeRecordsForSync()
         } else { delete data.downloads; delete data.lyrics; delete data.library }
         return validateBackupData(JSON.parse(JSON.stringify(data)))
       }))
@@ -122,45 +151,121 @@ export default () => {
         selected.playlists = selected.playlists.filter(list => request.playlistIds!.includes(list.id))
       }
       const data = validateBackupData(JSON.parse(JSON.stringify(selected)))
-      await withStoreExclusive(async() => getPluginManager().withBackupRegistry(async registry => {
-        const files: BackupFile[] = []
-        const config = getStore(STORE_NAMES.APP_SETTINGS)
-        const sound = getStore(STORE_NAMES.SOUND_EFFECT)
-        const settingChange = data.settings ? mergeSetting(config.get<LX.AppSetting>('setting') ?? global.lx.appSetting, { ...data.settings, 'common.isAgreePact': false }) : null
-        if (settingChange) settingChange.setting.version = global.lx.appSetting.version
-        const nextConfig = settingChange ? { ...config.snapshot(), setting: settingChange.setting, version: settingChange.setting.version } : null
-        if (nextConfig) files.push({ name: 'config_v2.json', data: serializePublicConfig(nextConfig) })
-        if (data.plugins) {
-          files.push({ name: 'sound_effect.json', data: JSON.stringify(data.plugins.soundEffect) })
-          for (const [name, value] of Object.entries(data.plugins.preferences)) files.push({ name: 'plugins/preferences/' + name, data: JSON.stringify(value) })
-          for (const [id, enabled] of Object.entries(data.plugins.enabled)) if (registry[id]) registry[id].enabled = enabled
-          files.push({ name: 'plugins/installed.json', data: JSON.stringify(registry) })
+      // Final canonical validation with the same main-side helpers WebDAV sync
+      // uses, before anything is changed. Preview and validateBackupData already
+      // applied the shared common validators; this keeps the write path explicit.
+      if (data.cookies !== undefined) data.cookies = normalizeCookies(data.cookies)
+      if (data.userApi !== undefined) data.userApi = normalizeUserApis(data.userApi)
+      if (data.musicfree !== undefined) data.musicfree = normalizeMusicFreeRecords(data.musicfree)
+
+      // 1) Source replacement and compensation must run outside the config/DB lock.
+      const appliedSources: AppliedSource[] = []
+      try {
+        for (const section of backupSourceSections(data)) {
+          appliedSources.push({ section, ...await replaceSource(section, data[section]) })
         }
-        let restored: BackupData
-        try {
-          restored = await global.lx.worker.dbService.backupRestore(global.lxDataPath, data, files)
-          protectStoreRecovery(null)
-        } catch (error) {
-          if (String(error).includes('backup:rollback_failed')) protectStoreRecovery(new BackupError('rollback_failed'))
-          throw error
-        }
-        if (nextConfig && settingChange) {
-          config.acceptCommitted(nextConfig)
-          global.lx.event_app.config_committed(settingChange.setting, settingChange.updatedSettingKeys, settingChange.updatedSetting)
-        }
-        if (data.plugins) sound.acceptCommitted(data.plugins.soundEffect)
-        if (data.playlists) {
-          const lists = restored.playlists!
+      } catch (error) {
+        if (await rollbackSources(appliedSources)) rollbackFailed(error)
+        throw error
+      }
+
+      let configTouched = false
+      let previousConfig: Record<string, any> | undefined
+      let settingChange: ReturnType<typeof mergeSetting> | undefined
+      let nextConfig: Record<string, any> | undefined
+      let configRollbackError: unknown
+      let workerRollbackError: unknown
+      let committed = false
+      let restored: BackupData
+      try {
+        // 2) Serialize config/DB commits with every other store writer.
+        restored = await withStoreExclusive(async() => getPluginManager().withBackupRegistry(async registry => {
+          const files: BackupFile[] = []
+          const config = getStore(STORE_NAMES.APP_SETTINGS)
+          const sound = getStore(STORE_NAMES.SOUND_EFFECT)
           try {
-            global.lx.event_list.list_data_restored({
-              defaultList: lists.find(list => list.id === LIST_IDS.DEFAULT)!.list,
-              loveList: lists.find(list => list.id === LIST_IDS.LOVE)!.list,
-              tempList: lists.find(list => list.id === LIST_IDS.TEMP)!.list,
-              userList: lists.filter(list => ![LIST_IDS.DEFAULT, LIST_IDS.LOVE, LIST_IDS.TEMP].some(id => id === list.id)),
-            })
-          } catch (error) { console.error('Backup list notification failed', error) }
-        }
-      }))
+            // Read-only re-check after taking the lock: any change since the
+            // replacement is a conflict. Abort instead of overwriting it.
+            for (const source of appliedSources) {
+              if (!source.isCurrent()) throw new BackupError('changed', source.section)
+            }
+            // Read the setting only after the lock: an unrelated concurrent
+            // edit made before it must survive our merge.
+            previousConfig = config.snapshot()
+            const base = config.get<LX.AppSetting>('setting') ?? global.lx.appSetting
+            // Cookies override cookie.* keys in the merged settings; both are
+            // applied together so a settings+cookies restore is one commit.
+            const targetSetting = mergeBackupSettings(data.settings, data.cookies)
+            settingChange = targetSetting ? mergeSetting(base, { ...targetSetting, 'common.isAgreePact': false }) : undefined
+            if (settingChange) settingChange.setting.version = global.lx.appSetting.version
+            nextConfig = settingChange ? { ...previousConfig, setting: settingChange.setting, version: settingChange.setting.version } : undefined
+            // Account cookies are credential-vault settings and can only be
+            // written by the main process. A restore containing cookies commits
+            // config_v2.json here instead of handing it to the worker.
+            if (nextConfig && data.cookies !== undefined) {
+              configTouched = true
+              await writeProtectedConfig(config.filePath, nextConfig)
+            } else if (nextConfig) {
+              files.push({ name: 'config_v2.json', data: serializePublicConfig(nextConfig) })
+            }
+            if (data.plugins) {
+              files.push({ name: 'sound_effect.json', data: JSON.stringify(data.plugins.soundEffect) })
+              for (const [name, value] of Object.entries(data.plugins.preferences)) files.push({ name: 'plugins/preferences/' + name, data: JSON.stringify(value) })
+              for (const [id, enabled] of Object.entries(data.plugins.enabled)) if (registry[id]) registry[id].enabled = enabled
+              files.push({ name: 'plugins/installed.json', data: JSON.stringify(registry) })
+            }
+            try {
+              restored = await global.lx.worker.dbService.backupRestore(global.lxDataPath, data, files)
+              protectStoreRecovery(null)
+            } catch (error) {
+              // Do not block the stores yet: source records still need a chance
+              // to be compensated outside this lock.
+              if (String(error).includes('backup:rollback_failed')) workerRollbackError = error
+              throw error
+            }
+            if (nextConfig && settingChange) {
+              config.acceptCommitted(nextConfig)
+              configTouched = false
+            }
+            if (data.plugins) sound.acceptCommitted(data.plugins.soundEffect)
+            committed = true
+            return restored
+          } catch (error) {
+            // Still inside the store lock: put the protected config back before
+            // releasing it. Memory was never switched to `nextConfig`.
+            if (!committed && configTouched) {
+              configTouched = false
+              try { await writeProtectedConfig(config.filePath, previousConfig!) } catch (rollbackError) { configRollbackError = rollbackError }
+            }
+            throw error
+          }
+        }))
+      } catch (error) {
+        // Worker/config did not commit (or the worker rolled itself back).
+        // Restore the source records, but never overwrite a newer concurrent edit.
+        if (committed) throw error
+        const failed = await rollbackSources(appliedSources)
+        // A protected-config or worker rollback failure is fatal, but sources
+        // are still compensated first. Only then are further store writes blocked.
+        if (configRollbackError || workerRollbackError) rollbackFailed(configRollbackError ?? workerRollbackError)
+        if (failed) rollbackFailed(error)
+        throw error
+      }
+
+      // 3) Notify renderers only after every selected section has committed.
+      const committedChange = settingChange
+      if (committedChange) notify(() => { global.lx.event_app.config_committed(committedChange.setting, committedChange.updatedSettingKeys, committedChange.updatedSetting) })
+      if (data.playlists) {
+        const lists = restored.playlists!
+        try {
+          global.lx.event_list.list_data_restored({
+            defaultList: lists.find(list => list.id === LIST_IDS.DEFAULT)!.list,
+            loveList: lists.find(list => list.id === LIST_IDS.LOVE)!.list,
+            tempList: lists.find(list => list.id === LIST_IDS.TEMP)!.list,
+            userList: lists.filter(list => ![LIST_IDS.DEFAULT, LIST_IDS.LOVE, LIST_IDS.TEMP].some(id => id === list.id)),
+          })
+        } catch (error) { console.error('Backup list notification failed', error) }
+      }
       clearPreview()
       if (data.plugins) await notifyPluginBackupRestored().catch(error => { console.error('Plugin backup notification failed', error) })
       return { sections: request.sections, restart: !!data.plugins }

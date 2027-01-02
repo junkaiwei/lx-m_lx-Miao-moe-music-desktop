@@ -21,6 +21,7 @@ module.exports = function loader(overrides = {}) {
       if (name === 'original-fs') return require('node:fs')
       if (name.startsWith('node:')) return require(name)
       if (name.startsWith('@common/')) return load(path.resolve('src/common', name.slice(8)))
+      if (name === '@renderer/components/common/downloadQuality') return load('src/renderer/components/common/downloadQuality.js')
       if (name === '@renderer/utils/requestContext') return load('src/renderer/utils/requestContext.js')
       if (name === '@renderer/utils/musicSdk/requestCache') return load('src/renderer/utils/musicSdk/requestCache.js')
       if (name.startsWith('.')) return load(path.resolve(path.dirname(filename), name))

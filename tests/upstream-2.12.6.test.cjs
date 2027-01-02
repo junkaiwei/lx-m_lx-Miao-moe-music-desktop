@@ -19,11 +19,15 @@ function load(filename, imports, globals = {}) {
   return module.exports
 }
 const plain = value => JSON.parse(JSON.stringify(value))
+const pure = require('./helpers/load-typescript.cjs')()
 const playlist = (source, request) => load(`src/renderer/utils/musicSdk/${source}/songList.js`, {
   '../../request': { httpFetch: request },
   '../../index': { decodeName: value => require('he').decode(String(value ?? '')), formatPlayCount: String, dateFormat: String },
   '../utils': {},
   './util': { signatureParams: () => 'test-signature' },
+  '../../cookieManager': { getCookie: () => '', getCookieValue: () => null },
+  '../../requestContext': pure('src/renderer/utils/requestContext.js'),
+  '../../playlistDescription': pure('src/renderer/utils/playlistDescription.ts'),
   '@renderer/utils/musicSdk/kg/vendors/infSign.min': {},
 }).default
 const response = body => ({ promise: Promise.resolve({ statusCode: 200, body }), cancelHttp() {} })

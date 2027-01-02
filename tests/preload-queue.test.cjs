@@ -22,7 +22,7 @@ const deferred = () => {
   const promise = new Promise((_resolve, _reject) => { resolve = _resolve; reject = _reject })
   return { promise, resolve, reject }
 }
-const song = id => ({ id, name: id, singer: 'artist', source: 'test', meta: {} })
+const song = (id, source = 'wy') => ({ id, name: id, singer: 'artist', source, meta: {} })
 const item = id => ({ musicInfo: song(id), listId: 'source', isTempPlay: false })
 const urlFor = id => `https://example.test/${id}.mp3`
 
@@ -63,6 +63,7 @@ function fixture(t, { fade = false, mode = 'listLoop' } = {}) {
   const primary = new Audio()
   Object.assign(primary, { src: urlFor('a'), currentTime: 12, paused: false, autoplay: true })
   const appSetting = vue.reactive({
+    'common.apiSource': 'user_api_default',
     'player.gaplessPlayback': true,
     'player.fadeInFadeOut': fade,
     'player.fadeDuration': 800,
@@ -91,6 +92,7 @@ function fixture(t, { fade = false, mode = 'listLoop' } = {}) {
       queueMicrotask,
       console: { log() {}, warn() {} },
       require(name) {
+        if (name === '@common/sourceRoutes') return require('./helpers/load-typescript.cjs')()('src/common/sourceRoutes.ts')
         if (name === '@common/loadErrorNotice') return require('./helpers/load-typescript.cjs')()('src/common/loadErrorNotice.ts')
         if (name === '@common/utils/errorMessage') return require('./helpers/load-typescript.cjs')()('src/common/utils/errorMessage.ts')
         if (name.endsWith('playbackSession')) return session
@@ -537,4 +539,42 @@ test('seeking backwards during final validation keeps the current track playing'
   await f.overlap()
   await f.commit()
   assert.deepEqual(f.resources, [urlFor('b')])
+})
+
+
+test('gapless preload is invalidated only when its actual platform route changes', async t => {
+  const f = fixture(t)
+  f.store.setPlayQueue([item('a'), { ...item('b'), musicInfo: song('b', 'tx') }, item('c')])
+  await f.preload()
+  assert.equal(f.secondary.src, urlFor('b'))
+  f.appSetting['common.apiSource.kg'] = 'temp'
+  assert.equal(f.secondary.src, urlFor('b'))
+  f.appSetting['common.apiSource.tx'] = 'temp'
+  assert.equal(f.secondary.src, '')
+  assert.equal(f.primary.src, urlFor('a'))
+  assert.equal(f.primary.paused, false)
+})
+
+test('gapless invalidates a preloaded cross-platform response when the actual fallback is disabled', async t => {
+  const f = fixture(t)
+  f.hooks.url = request => {
+    request.onToggleSource?.(song('b', 'tx'))
+    return urlFor('b')
+  }
+  await f.preload()
+  assert.equal(f.secondary.src, urlFor('b'))
+  f.appSetting['common.apiSource.tx'] = 'temp'
+  assert.equal(f.secondary.src, '')
+  assert.deepEqual(f.resources, [])
+})
+
+test('a disabled saved replacement does not reach the player URL resolver', async t => {
+  const f = fixture(t)
+  f.appSetting['common.apiSource.tx'] = 'temp'
+  const candidate = f.state.playMusicInfo.musicInfo
+  candidate.meta.toggleMusicInfo = song('replacement', 'tx')
+  f.core.setMusicUrl(candidate)
+  await flush()
+  assert.deepEqual(f.requests.map(request => request.musicInfo.id), ['a'])
+  assert.deepEqual(f.resources, [urlFor('a')])
 })

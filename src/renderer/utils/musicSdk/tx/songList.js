@@ -1,6 +1,10 @@
 import { httpFetch } from '../../request'
 import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
+import { getCookie, getCookieValue } from '../../cookieManager'
 import { formatSingerName } from '../utils'
+import { playlistDescription } from '../../playlistDescription'
+
+const decodeDescription = text => playlistDescription(decodeName(playlistDescription(text)))
 
 export default {
   _requestObj_tags: null,
@@ -137,7 +141,7 @@ export default {
         time: Playlist.basic.modify_time ? dateFormat(Playlist.basic.modify_time * 1000, 'Y-M-D') : '',
         img: Playlist.basic.cover.medium_url || Playlist.basic.cover.default_url,
         total: Playlist.basic.song_cnt,
-        desc: decodeName(Playlist.basic.desc).replace(/<br>/g, '\n'),
+        desc: decodeDescription(Playlist.basic.desc),
         source: 'tx',
       })),
       total: feed.FromLimit,
@@ -176,7 +180,7 @@ export default {
         // time: basic.publish_time,
         img: basic.cover.medium_url || basic.cover.default_url,
         // grade: basic.favorcnt / 10,
-        desc: decodeName(basic.desc).replace(/<br>/g, '\n'),
+        desc: decodeDescription(basic.desc),
         source: 'tx',
       })),
       total: content.total_cnt,
@@ -215,11 +219,14 @@ export default {
   async getListDetail2(id, tryNum = 0) {
     if (tryNum > 2) return Promise.reject(new Error('try max num'))
 
+    const cookie = getCookie('tx')
+    const uin = getCookieValue(cookie, 'uin') || getCookieValue(cookie, 'wxuin') || '0'
     const requestObj_listDetail = httpFetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'post',
       headers: {
         Origin: 'https://y.qq.com',
         Referer: `https://y.qq.com/n/yqq/playsquare/${id}.html`,
+        ...(cookie ? { Cookie: cookie } : {}),
       },
       body: {
         comm: {
@@ -230,7 +237,7 @@ export default {
           outCharset: 'utf-8',
           platform: 'yqq.json',
           needNewCode: 1,
-          uin: 0,
+          uin: cookie ? String(uin) : '0',
         },
         req_1: {
           module: 'music.srfDissInfo.aiDissInfo',
@@ -264,7 +271,7 @@ export default {
       info: {
         name: dirinfo.title,
         img: dirinfo.picurl,
-        desc: decodeName(dirinfo.desc ?? '').replace(/<br>/g, '\n'),
+        desc: decodeDescription(dirinfo.desc),
         author: dirinfo.host_nick,
         play_count: formatPlayCount(dirinfo.listennum),
       },
@@ -276,16 +283,24 @@ export default {
 
     id = await this.getListId(id)
 
-    const requestObj_listDetail = httpFetch(this.getListDetailUrl(id), {
+    const cookie = getCookie('tx')
+    const uin = getCookieValue(cookie, 'uin') || getCookieValue(cookie, 'wxuin') || '0'
+    const detailUrl = this.getListDetailUrl(id).replace('loginUin=0', `loginUin=${uin}`)
+    const requestObj_listDetail = httpFetch(detailUrl, {
       headers: {
         Origin: 'https://y.qq.com',
-        Referer: `https://y.qq.com/n/yqq/playsquare/${id}.html`,
+        Referer: cookie ? `https://y.qq.com/n/ryqq/playlist/${id}` : `https://y.qq.com/n/yqq/playsquare/${id}.html`,
+        ...(cookie ? { Cookie: cookie } : {}),
       },
     })
     const { body } = await requestObj_listDetail.promise
 
-    if (body.code !== this.successCode) return this.getListDetail(id, ++tryNum)
-    if (body.subcode !== this.successCode || !body.cdlist?.length) return this.getListDetail2(id)
+    if (body.code !== this.successCode || body.subcode !== this.successCode || !body.cdlist?.length) {
+      // cdinfo returns subcode!=0 for some playlists even when body.code===0;
+      // retry cdinfo first, then fall back to uniform_get_Dissinfo.
+      if (tryNum < 2) return this.getListDetail(id, tryNum + 1)
+      return this.getListDetail2(id)
+    }
     const cdlist = body.cdlist[0]
     return {
       list: this.filterListDetail(cdlist.songlist),
@@ -296,7 +311,7 @@ export default {
       info: {
         name: cdlist.dissname,
         img: cdlist.logo,
-        desc: decodeName(cdlist.desc).replace(/<br>/g, '\n'),
+        desc: decodeDescription(cdlist.desc),
         author: cdlist.nickname,
         play_count: formatPlayCount(cdlist.visitnum),
       },
@@ -391,7 +406,7 @@ export default {
               img: item.imgurl,
               // grade: item.favorcnt / 10,
               total: item.song_count,
-              desc: decodeName(decodeName(item.introduction)).replace(/<br>/g, '\n'),
+              desc: decodeDescription(decodeDescription(item.introduction)),
               source: 'tx',
             }
           }),

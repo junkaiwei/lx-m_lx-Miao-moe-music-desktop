@@ -5,6 +5,7 @@ import { musicInfo, playMusicInfo } from '@renderer/store/player/state'
 import { setStop, isEmpty } from '@renderer/plugins/player'
 import { loadPendingTrackMetadata, playNext, setMusicUrl } from '@renderer/core/player'
 import { getLastTryQuality, getNextTryQuality } from '@renderer/core/music/utils'
+import { isPlaybackSourceEnabled } from '@common/sourceRoutes'
 import { removeMusicUrl } from '@renderer/utils/ipc'
 import { setAllStatus } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
@@ -109,7 +110,8 @@ export default () => {
       const currentMusicInfo = playMusicInfo.musicInfo
       // 高音质 URL 可能返回无法解码的加密内容，逐级降低音质重试
       if (!('progress' in currentMusicInfo) && currentMusicInfo.source != 'local') {
-        const urlSourceInfo = currentMusicInfo.meta.toggleMusicInfo ?? currentMusicInfo
+        const alternate = currentMusicInfo.meta.toggleMusicInfo
+        const urlSourceInfo = alternate && isPlaybackSourceEnabled(appSetting, alternate.source) ? alternate : currentMusicInfo
         const lastQuality = getLastTryQuality(urlSourceInfo.id) ?? getLastTryQuality(currentMusicInfo.id)
         const nextQuality = getNextTryQuality(appSetting['player.playQuality'], urlSourceInfo, lastQuality)
         if (nextQuality) {

@@ -13,22 +13,23 @@ import {
   getOnlineOtherSourcePicByLocal,
   getOnlineOtherSourcePicUrl,
   getOtherSource,
+  getOtherMusicSource,
 } from './utils'
 
 
-const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handler: (infos: LX.Music.MusicInfoOnline[]) => Promise<T>, isRefresh = false) => {
+const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handler: (infos: LX.Music.MusicInfoOnline[]) => Promise<T>, isRefresh = false, resolveSource = getOtherSource) => {
   let result: LX.Music.MusicInfoOnline[] = []
-  result = await getOtherSource(musicInfo, isRefresh)
+  result = await resolveSource(musicInfo, isRefresh)
   if (result.length) try { return await handler(result) } catch {}
   if (musicInfo.name.includes('-')) {
     const [name, singer] = musicInfo.name.split('-').map(val => val.trim())
-    result = await getOtherSource({
+    result = await resolveSource({
       ...musicInfo,
       name,
       singer,
     }, true)
     if (result.length) try { return await handler(result) } catch {}
-    result = await getOtherSource({
+    result = await resolveSource({
       ...musicInfo,
       name: singer,
       singer: name,
@@ -41,19 +42,19 @@ const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handl
     if (fileName != musicInfo.name) {
       if (fileName.includes('-')) {
         const [name, singer] = fileName.split('-').map(val => val.trim())
-        result = await getOtherSource({
+        result = await resolveSource({
           ...musicInfo,
           name,
           singer,
         }, true)
         if (result.length) try { return await handler(result) } catch {}
-        result = await getOtherSource({
+        result = await resolveSource({
           ...musicInfo,
           name: singer,
           singer: name,
         }, true)
       } else {
-        result = await getOtherSource({
+        result = await resolveSource({
           ...musicInfo,
           name: fileName,
           singer: '',
@@ -96,7 +97,7 @@ export const getMusicUrl = async({ musicInfo, isRefresh, allowToggleSource = tru
       // TODO: save url ?
       return url
     })
-  }, isRefresh)
+  }, isRefresh, getOtherMusicSource)
 }
 
 export const getPicUrl = async({ musicInfo, listId, isRefresh, onToggleSource = () => {} }: {

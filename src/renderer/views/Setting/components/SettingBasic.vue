@@ -45,20 +45,19 @@ dd
   h3#basic_source {{ $t('setting__basic_source') }}
   div
     .gap-top(v-for="item in apiSources" :key="item.id" :class="$style.sourceRow")
-      base-checkbox(
-        :id="`setting_api_source_${item.id}`" name="setting_api_source" :class="$style.sourceOption"
-        inline need :model-value="appSetting['common.apiSource']" :disabled="item.disabled" :value="item.id" :aria-label="item.label" @update:model-value="updateSetting({'common.apiSource': $event})")
-        span(:class="$style.sourceLabel") {{ item.name }}
-        template(v-slot:after-label="{}")
-          span(v-if="item.desc || item.statusLabel || item.removable" :class="$style.sourceTail")
-            label(v-if="item.desc || item.statusLabel" :for="`setting_api_source_${item.id}`" :class="$style.sourceMeta")
-              span(v-if="item.desc" :class="$style.desc") {{ item.desc }}
-              span(v-if="item.statusLabel" :class="$style.status") {{ item.statusLabel }}
-            button(v-if="item.removable" type="button" :class="$style.sourceDelete" :disabled="removingSource" :aria-label="$t('user_api__remove_inline_title')" @click.stop="handleRemoveSource(item)")
-              svg(viewBox="0 0 212.982 212.982" aria-hidden="true")
-                use(xlink:href="#icon-delete")
+      label(:for="`setting_api_source_${item.id}`") {{ item.name }}
+      select(:id="`setting_api_source_${item.id}`" :value="item.selected" @change="updateSetting({ [`common.apiSource.${item.id}`]: $event.target.value })")
+        option(value="temp") {{ $t('setting__source_none') }}
+        option(v-for="api in userApi.list" :key="api.id" :value="api.id") {{ api.name }} {{ api.version || '' }}
+      span(v-if="item.status" role="status") {{ item.status }}
+    .gap-top(v-for="item in removableSources" :key="item.id" :class="$style.sourceRow")
+      span {{ item.name }} {{ item.version || '' }}
+      button(type="button" :class="$style.sourceDelete" :disabled="removingSource" :aria-label="$t('user_api__remove_inline_title') + ': ' + item.name" @click.stop="handleRemoveSource(item)")
+        svg(viewBox="0 0 212.982 212.982" aria-hidden="true")
+          use(xlink:href="#icon-delete")
     .p.gap-top.setting-actions
       base-btn.btn(min @click="isShowUserApiModal = true") {{ $t('setting__basic_source_user_api_btn') }}
+      base-btn.btn(min data-open-source-updates @click="isShowUserApiUpdatesModal = true") 自定义音源更新
       base-btn.btn(min @click="isShowQualityCheckModal = true") {{ $t('setting__basic_source_check_quality') }}
 
 dd
@@ -110,6 +109,7 @@ ThemeSelectorModal(v-model="isShowThemeSelectorModal")
 ThemeEditModal(v-model="isShowThemeEditModal" :theme-id="editThemeId" @submit="handleRefreshTheme")
 play-timeout-modal(v-model="isShowPlayTimeoutModal")
 user-api-modal(v-model="isShowUserApiModal")
+user-api-updates(v-model:show="isShowUserApiUpdatesModal")
 quality-check-modal(v-model="isShowQualityCheckModal")
 </template>
 
@@ -119,9 +119,11 @@ import { computed, ref, watch, reactive, shallowReactive } from '@common/utils/v
 import { userApi, themeId, themeInfo } from '@renderer/store'
 import { langList, useI18n } from '@root/lang'
 import { saveTheme, showSelectDialog } from '@renderer/utils/ipc'
-import apiSourceInfo from '@renderer/utils/musicSdk/api-source-info'
+import { activeIds, platforms, selectedApi } from '@common/sourceRoutes'
+import { isLoadBalanceApiSelected } from '@common/downloadLoadBalance'
+import { providerStatus, removeLxSource } from '@renderer/core/apiSource'
+import { SOURCE_NAME } from '@renderer/utils/cookieManager'
 import { useTimeout } from '@renderer/core/player/timeoutStop'
-import { removeLxSource } from '@renderer/core/apiSource'
 import { dialog } from '@renderer/plugins/Dialog'
 import { checkPath, createDir, joinPath, readLxConfigFile, saveStrToFile } from '@common/utils/nodejs'
 import { isUrl } from '@common/utils/common'
@@ -130,6 +132,7 @@ import ThemeSelectorModal from './ThemeSelectorModal.vue'
 import ThemeEditModal from './ThemeEditModal/index.vue'
 import PlayTimeoutModal from './PlayTimeoutModal.vue'
 import UserApiModal from './UserApiModal.vue'
+import UserApiUpdates from './UserApiUpdates.vue'
 import QualityCheckModal from './QualityCheckModal.vue'
 import SettingFonts from './SettingFonts.vue'
 import { appSetting, updateSetting } from '@renderer/store/setting'
@@ -143,6 +146,7 @@ export default {
     ThemeEditModal,
     PlayTimeoutModal,
     UserApiModal,
+    UserApiUpdates,
     QualityCheckModal,
     SettingFonts,
   },
@@ -338,10 +342,27 @@ export default {
     const { timeLabel } = useTimeout()
 
     const isShowUserApiModal = ref(false)
+    const isShowUserApiUpdatesModal = ref(false)
     const isShowQualityCheckModal = ref(false)
+    const apiSources = computed(() => platforms.map(id => {
+      const selected = selectedApi(appSetting, id)
+      const provider = providerStatus.get(selected)
+      let status = ''
+      if (selected !== 'temp') {
+        if (!provider) status = t('setting__basic_source_status_initing')
+        else if (!provider.status) status = t('setting__basic_source_status_failed')
+        else if (!provider.apiInfo?.sources?.[id]?.actions?.includes('musicUrl')) status = t('setting__source_unsupported')
+        else status = t('setting__basic_source_status_success')
+      }
+      return { id, name: id === 'local' ? t('setting__source_local') : SOURCE_NAME[id], selected, status }
+    }))
+    const removableSources = computed(() => {
+      const active = activeIds(appSetting)
+      return userApi.list.filter(api => !active.includes(api.id) && !isLoadBalanceApiSelected(appSetting, api.id))
+    })
     const removingSource = ref(false)
     const handleRemoveSource = async(item) => {
-      if (removingSource.value || appSetting['common.apiSource'] === item.id) return
+      if (removingSource.value || !removableSources.value.includes(item)) return
       removingSource.value = true
       try {
         const message = [
@@ -349,7 +370,7 @@ export default {
           t('user_api__remove_inline_question').replace('{name}', () => item.name),
         ].join('\n\n')
         if (await dialog.confirm({ message, confirmButtonText: t('user_api__remove_inline_button') }) &&
-          appSetting['common.apiSource'] !== item.id) {
+          removableSources.value.includes(item)) {
           await removeLxSource(item.id)
         }
       } catch (error) {
@@ -358,35 +379,6 @@ export default {
         removingSource.value = false
       }
     }
-    const getApiStatus = () => {
-      let status
-      if (userApi.status) status = t('setting__basic_source_status_success')
-      else if (userApi.message == 'initing') status = t('setting__basic_source_status_initing')
-      else status = `${t('setting__basic_source_status_failed')}\n${userApi.message ? userApi.message : formatError(null, '', 'SOURCE_LOAD_FAILED')}`
-
-      return status
-    }
-    const apiSources = computed(() => {
-      return [
-        ...apiSourceInfo.map(api => ({
-          id: api.id,
-          name: api.name,
-          label: api.name,
-          disabled: api.disabled,
-        })),
-        ...userApi.list.map(api => ({
-          id: api.id,
-          name: api.name,
-          label: `${api.name}${api.id == appSetting['common.apiSource'] ? `[${getApiStatus()}]` : ''}`,
-          desc: [/^\d/.test(api.version) ? `v${api.version}` : api.version].filter(Boolean).join(', '),
-          statusLabel: api.id == appSetting['common.apiSource'] ? `[${getApiStatus()}]` : '',
-          status: api.status,
-          message: api.message,
-          disabled: false,
-          removable: api.id !== appSetting['common.apiSource'],
-        })),
-      ]
-    })
 
     const sourceNameTypes = computed(() => {
       return [
@@ -433,9 +425,12 @@ export default {
       isShowPlayTimeoutModal,
       timeLabel,
       apiSources,
+      userApi,
+      removableSources,
       removingSource,
       handleRemoveSource,
       isShowUserApiModal,
+      isShowUserApiUpdatesModal,
       isShowQualityCheckModal,
       langList,
       sourceNameTypes,
@@ -628,34 +623,21 @@ export default {
 }
 
 .sourceRow {
-  font-size: 14px;
-}
-.sourceOption {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  line-height: 1.5;
-}
-.sourceLabel, .sourceMeta {
-  cursor: pointer;
-}
-.sourceLabel, .sourceTail {
-  margin-left: 5px;
-}
-.sourceTail {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  vertical-align: middle;
-  max-width: 100%;
-}
-.sourceMeta {
-  min-width: 0;
-}
-.desc {
-  color: var(--color-500);
-  font-size: 12px;
-}
-.status {
-  margin-left: 5px;
+  gap: 10px;
+  flex-wrap: wrap;
+  label { width: 6em; }
+  select {
+    width: min(260px, 100%);
+    padding: 5px 8px;
+    border: 1px solid var(--color-300);
+    border-radius: 5px;
+    background: var(--color-content-background);
+    color: var(--color-font);
+    &:disabled { opacity: .45; cursor: not-allowed; filter: grayscale(1); }
+  }
+  span { color: var(--color-500); font-size: 12px; }
 }
 .sourceDelete {
   display: inline-flex;

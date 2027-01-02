@@ -1,8 +1,10 @@
 import { rendererSend, rendererInvoke, rendererOn, rendererOff } from '@common/rendererIpc'
+import { activeApi } from '@common/sourceRoutes'
 import { HOTKEY_RENDERER_EVENT_NAME, WIN_MAIN_RENDERER_EVENT_NAME, CMMON_EVENT_NAME } from '@common/ipcNames'
 import { markRaw } from '@common/utils/vueTools'
 import * as hotKeys from '@common/hotKey'
 import { APP_EVENT_NAMES, DATA_KEYS, DEFAULT_SETTING } from '@common/constants'
+import type { QmcStreamInput } from '@common/qmc'
 import { clearArtworkCache, getArtworkCacheSize } from './artworkStorage'
 import type { WindowState } from '@common/config'
 import type { QQLoginContext, QQLoginSnapshot } from '@common/qqWebCookie'
@@ -166,8 +168,11 @@ export const onUpdateDownloaded = (listener: LX.IpcRendererEventListenerParams<{
 }
 
 
-export const importUserApi = async(fileText: string) => {
-  return rendererInvoke<string, LX.UserApi.ImportUserApi>(WIN_MAIN_RENDERER_EVENT_NAME.import_user_api, fileText)
+export const importUserApi = async(fileText: string, sourceUrl?: string) => {
+  // Link imports send the original link so main can persist it on the source
+  // record. Local-file imports keep the legacy plain-string payload.
+  const payload = sourceUrl ? { script: fileText, sourceUrl } : fileText
+  return rendererInvoke<string | { script: string, sourceUrl?: string }, LX.UserApi.ImportUserApi>(WIN_MAIN_RENDERER_EVENT_NAME.import_user_api, payload)
 }
 export const setUserApi = async(source: LX.UserApi.UserApiSetApiParams): Promise<void> => {
   return rendererInvoke<LX.UserApi.UserApiSetApiParams>(WIN_MAIN_RENDERER_EVENT_NAME.set_user_api, source)
@@ -197,11 +202,15 @@ export const onUserApiListSynced = (listener: LX.IpcRendererEventListenerParams<
 export const getUserApiList = async() => {
   return rendererInvoke<LX.UserApi.UserApiInfo[]>(WIN_MAIN_RENDERER_EVENT_NAME.get_user_api_list)
 }
-export const sendUserApiRequest = async({ requestKey, data }: LX.UserApi.UserApiRequestParams): Promise<any> => {
+export const sendUserApiRequest = async({ requestKey, data, apiId }: LX.UserApi.UserApiRequestParams): Promise<any> => {
   return rendererInvoke(WIN_MAIN_RENDERER_EVENT_NAME.request_user_api, {
     requestKey,
     data,
+    ...(apiId != null ? { apiId } : {}),
   })
+}
+export const createQmcStream = async(data: QmcStreamInput): Promise<string> => {
+  return rendererInvoke<QmcStreamInput, string>(WIN_MAIN_RENDERER_EVENT_NAME.create_qmc_stream, data)
 }
 export const userApiRequestCancel = (requestKey: LX.UserApi.UserApiRequestCancelParams) => {
   rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.request_user_api_cancel, requestKey)
@@ -763,8 +772,11 @@ export const getThemes = async() => {
  * @returns
  */
 export const getMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality): Promise<string> => {
-  return rendererInvoke<string, string>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url, `${musicInfo.id}_${type}`)
+  return rendererInvoke<string, string>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url, musicUrlCacheKey(musicInfo, type))
 }
+
+const musicUrlCacheKey = (musicInfo: LX.Music.MusicInfo, type: LX.Quality) =>
+  `${activeApi(window.lxData.appSetting, musicInfo.source)}_${musicInfo.id}_${type}`
 
 /**
  * 缓存歌曲URL
@@ -774,7 +786,7 @@ export const getMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality
  */
 export const saveMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality, url: string) => {
   await rendererInvoke<LX.Music.MusicUrlInfo>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url, {
-    id: `${musicInfo.id}_${type}`,
+    id: musicUrlCacheKey(musicInfo, type),
     url,
   })
 }
@@ -784,7 +796,7 @@ export const saveMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Qualit
  * @param type URL音质
  */
 export const removeMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality) => {
-  await rendererInvoke<string>(WIN_MAIN_RENDERER_EVENT_NAME.remove_music_url, `${musicInfo.id}_${type}`)
+  await rendererInvoke<string>(WIN_MAIN_RENDERER_EVENT_NAME.remove_music_url, musicUrlCacheKey(musicInfo, type))
 }
 /**
  * 清理所有缓存的歌曲URL

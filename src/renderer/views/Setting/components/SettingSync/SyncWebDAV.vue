@@ -248,6 +248,11 @@ const statusText = computed(() => {
 
 type TranslationKey = Parameters<ReturnType<typeof useI18n>>[0]
 const settingLabels: Readonly<Partial<Record<string, TranslationKey>>> = {
+  'list.isShowCover': 'setting__list_show_cover',
+  'player.preloadNext': 'setting__play_preload_next',
+  'player.preloadNextCount': 'setting__play_preload_next_count',
+  'player.preloadNextDelay': 'setting__play_preload_next_delay',
+  'download.sizeVerifyEnabled': 'setting__download_size_verify',
   'common.isShowAnimation': 'setting__basic_show_animation',
   'common.langId': 'setting__basic_lang',
   'common.playBarProgressStyle': 'setting__basic_playbar_progress_style',

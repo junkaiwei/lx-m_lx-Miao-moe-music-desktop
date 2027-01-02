@@ -11,6 +11,7 @@ const fixture = (lxCount = 0, musicFreeError) => {
   const userApi = { list: Array.from({ length: lxCount }, (_, index) => ({ id: `lx-${index}` })) }
   const load = loader({
     '@common/utils': { log: {} },
+    './userApiUpdates': { rememberUpdateUrl: () => {} },
     '@common/utils/errorMessage': { errorText: (_key, fallback) => fallback },
     'electron-log/node': {},
     '@renderer/store': { userApi },
@@ -56,12 +57,12 @@ test('existing LX imports preserve metadata, bundled dependencies and store upda
   assert.equal(userApi.list.length, 3)
 })
 
-test('LX imports keep working after the former 20-source limit', async() => {
-  const { importCustomSource, calls, userApi } = fixture(20)
+test('LX imports keep working after the former 50-source limit', async() => {
+  const { importCustomSource, calls, userApi } = fixture(50)
   await importCustomSource({ script: '/* LX */ lx.on(lx.EVENT_NAMES.request,()=>{})' })
   await importCustomSource({ script: "/* MusicFree */module.exports={platform:'Fixture',search(){}}" })
   assert.deepEqual(calls.map(call => call.type), ['lx', 'musicfree'])
-  assert.equal(userApi.list.length, 21)
+  assert.equal(userApi.list.length, 51)
 })
 
 test('LX-X local and WebDAV backups add only the listed LX scripts', async t => {

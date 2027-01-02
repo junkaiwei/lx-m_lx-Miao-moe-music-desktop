@@ -35,6 +35,17 @@ declare global {
        * api id
        */
       'common.apiSource': string
+      'common.apiSource.wy': string
+      'common.apiSource.tx': string
+      'common.apiSource.kg': string
+      'common.apiSource.kw': string
+      'common.apiSource.mg': string
+      'common.apiSource.local': string
+      'common.accountFirst.wy': boolean
+      'common.accountFirst.tx': boolean
+      'common.accountFirst.kg': boolean
+      'common.accountFirst.kw': boolean
+      'common.accountFirst.mg': boolean
 
       /**
        * 音源名称类型，原名、别名
@@ -106,6 +117,21 @@ declare global {
        * 优先播放的音质
        */
       'player.playQuality': LX.Quality
+
+      /**
+       * 是否在播放稳定后提前获取后面几首歌的播放链接
+       */
+      'player.preloadNext': boolean
+
+      /**
+       * 预取的后续歌曲数量
+       */
+      'player.preloadNextCount': number
+
+      /**
+       * 当前歌曲正常播放多少秒后开始预取
+       */
+      'player.preloadNextDelay': number
 
       /**
        * 是否显示任务栏进度条
@@ -556,8 +582,11 @@ declare global {
        */
       'list.actionButtonsVisible': boolean
 
+      /** 是否显示歌曲列表封面列 */
+      'list.isShowCover': boolean
+
       /**
-       * 列表封面大小（像素）
+        * 列表封面大小（像素）
        */
       'list.coverSize': number
 
@@ -657,6 +686,21 @@ declare global {
        * 歌曲源不可用时，是否启用换源下载
        */
       'download.isUseOtherSource': boolean
+
+      /**
+       * 是否启用多音源下载负载均衡（仅影响下载取链接）
+       */
+      'download.loadBalance': boolean
+
+      /**
+       * 参与下载负载均衡的音源，格式为 "平台:音源id"
+       */
+      'download.loadBalanceSources': string[]
+
+      /**
+       * 下载前校验文件大小是否与元数据预期一致（允许 ±2% 误差，可选开启）
+       */
+      'download.sizeVerifyEnabled': boolean
 
       /**
        * 主题id

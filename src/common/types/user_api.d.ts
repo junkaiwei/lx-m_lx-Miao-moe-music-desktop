@@ -23,13 +23,15 @@ declare namespace LX {
       homepage?: string
       version?: string
       sources?: UserApiSources
+      /** Original import / update link. Persisted so checks do not depend on localStorage. */
+      sourceUrl?: string
     }
 
     type UserApiInfo = Omit<UserApiInfoFull, 'script'>
 
     interface SyncedUserApis {
       list: UserApiInfo[]
-      reloadId?: string
+      invalidatedIds?: string[]
       removed?: { name: string, fallback?: string }
     }
 
@@ -40,16 +42,34 @@ declare namespace LX {
     }
 
     interface UserApiUpdateInfo {
+      /** id and version of the source that is currently running and reported the update. */
+      id: string
       name: string
       description: string
       log: string
       updateUrl?: string
+      version?: string
     }
 
     interface UserApiRequestParams {
       requestKey: string
       data: any
+      /** Optional explicit source id for download load balancing. */
+      apiId?: string
     }
+
+    interface MusicUrlData {
+      type: LX.Quality
+      url: string
+      sizeBytes?: number
+      ekey?: string
+      format?: string
+      extra?: {
+        quality?: LX.Quality
+      }
+      quality?: LX.Quality
+    }
+
     type UserApiRequestCancelParams = string
     type UserApiSetApiParams = string
 

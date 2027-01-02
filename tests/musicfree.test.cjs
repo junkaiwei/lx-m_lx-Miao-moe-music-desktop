@@ -147,6 +147,13 @@ test('MusicFree playback bypasses LX initialization and stale URL cache, and fal
   const qualities = [], saves = [], reads = []
   const overrides = {
     '@renderer/store': { apiSource: { value: '' }, qualityList: { value: {} } },
+    '@renderer/core/apiSource': { providerStatus: new Map() },
+    '@renderer/core/userApiApis': {},
+    '@renderer/components/common/downloadQuality': loader()('src/renderer/components/common/downloadQuality.js'),
+    '@renderer/store/list/state': { allMusicList: new Map() },
+    '@renderer/store/player/state': { playMusicInfo: {} },
+    '@renderer/utils/musicSdk/wy/musicDetail': {},
+    './qualityProbe': { recordDetailedQuality() {} },
     '@renderer/store/utils': { assertApiSupport: () => true },
     '@renderer/utils/musicSdk': { [plugin.id]: { getMusicUrl: (_item, type) => {
       qualities.push(type)

@@ -33,12 +33,11 @@ material-modal(
 <script>
 import { computed, onBeforeUnmount, reactive, ref, useCssModule, watch } from '@common/utils/vueTools'
 import { qualityList, userApi } from '@renderer/store'
-import { appSetting } from '@renderer/store/setting'
 import musicSdk from '@renderer/utils/musicSdk'
+import { isQualityCheckResponseSupported, selectQualityCheckSamples } from '@renderer/components/common/downloadQuality'
 
 const sources = ['wy', 'tx', 'kg', 'kw', 'mg']
 const qualities = ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master']
-const extendedQualities = new Set(['hires', 'atmos', 'atmos_plus', 'master'])
 const createResults = () => Object.fromEntries(sources.map(source => [source, Object.fromEntries(qualities.map(quality => [quality, 'unavailable']))]))
 
 export default {
@@ -61,7 +60,7 @@ export default {
       return qualityList.value[source]?.length && typeof userApi.apis[source]?.getMusicUrl == 'function'
     }
     const hasAvailableSource = computed(() => {
-      return /^user_api/.test(appSetting['common.apiSource']) && userApi.status && sources.some(isSourceAvailable)
+      return userApi.status && sources.some(isSourceAvailable)
     })
     const cancelCheck = () => {
       runId++
@@ -82,16 +81,9 @@ export default {
       if (currentRunId != runId) return
       results[source][quality] = status
     }
-    const hasQuality = (info, quality) => {
-      const sampleQuality = extendedQualities.has(quality) ? 'flac24bit' : quality
-      return !!info._types?.[sampleQuality] || info.types?.some(item => item.type == sampleQuality)
-    }
-    const findSamples = (list, quality) => {
-      return list.filter(info => hasQuality(info, quality)).slice(0, 2)
-    }
     const checkQuality = async(source, quality, list, currentRunId) => {
       const getMusicUrl = userApi.apis[source]?.getMusicUrl
-      const musicInfos = findSamples(list, quality)
+      const musicInfos = selectQualityCheckSamples(list, quality)
       if (typeof getMusicUrl != 'function' || !musicInfos.length) {
         updateResult(source, quality, 'unavailable', currentRunId)
         return
@@ -106,8 +98,7 @@ export default {
           cancel = request?.canceleFn
           if (typeof cancel == 'function') cancelFns.add(cancel)
           const response = await (request?.promise ?? request)
-          const url = typeof response == 'string' ? response : response?.url
-          if (typeof url == 'string' && /^https?:\/\//.test(url)) {
+          if (isQualityCheckResponseSupported(response, quality)) {
             updateResult(source, quality, 'supported', currentRunId)
             return
           }
@@ -127,7 +118,7 @@ export default {
       try {
         const search = musicSdk[source]?.musicSearch
         if (typeof search?.search != 'function') throw new Error('Search is not supported')
-        const response = await search.search('爱', 1, 10)
+        const response = await search.search('爱', 1, source === 'kw' && sourceQualities.includes('master') ? 50 : 10)
         list = Array.isArray(response?.list) ? response.list : []
       } catch (error) {
         console.warn('[quality check] sample search failed:', source, error)
@@ -157,7 +148,7 @@ export default {
       if (!hasAvailableSource.value) return
 
       isChecking.value = true
-      // 所有平台共用同一个自定义源，按平台串行检测，避免并发请求触发限流导致整表误判失败
+      // 多个平台仍可能共用同一个源，按平台串行检测，避免触发限流。
       for (const source of sources) {
         if (currentRunId != runId) return
         await checkSource(source, currentRunId)
@@ -180,7 +171,7 @@ export default {
       if (visible) void startCheck()
       else cancelCheck()
     })
-    watch(() => [appSetting['common.apiSource'], userApi.status, qualityList.value], () => {
+    watch(() => [userApi.status, qualityList.value], () => {
       if (props.modelValue) void startCheck()
     })
     onBeforeUnmount(cancelCheck)

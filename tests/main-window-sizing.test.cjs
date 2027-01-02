@@ -31,8 +31,9 @@ test('small saved dimensions expand to a usable proportional minimum', () => {
 test('window dimensions stay device-local when settings are synchronized', () => {
   const load = require('./helpers/load-typescript.cjs')({ '@common/constants': { LIST_IDS: {}, QUALITYS: [] } })
   const { portableSettings } = load('src/main/modules/webdav/data.ts')
-  const portable = portableSettings({ 'common.windowWidth': 1122, 'common.windowHeight': 724, 'common.windowSizeId': 6, 'common.fontSize': 16 })
+  const portable = portableSettings({ 'common.windowWidth': 1122, 'common.windowHeight': 724, 'common.windowSizeId': 6, 'common.fontSize': 16, 'list.isShowCover': false })
   assert.equal(portable['common.windowWidth'], undefined)
   assert.equal(portable['common.windowHeight'], undefined)
-  assert.equal(portable['common.fontSize'], 16)
+  assert.equal(portable['common.fontSize'], undefined)
+  assert.equal(portable['list.isShowCover'], false)
 })

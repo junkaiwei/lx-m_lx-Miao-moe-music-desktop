@@ -15,8 +15,10 @@ const fixture = async(t, localRows = [], current = '') => {
   const dav = await createDAV()
   t.after(() => dav.close())
   const previousGlobal = global.lx
-  const settings = { 'common.apiSource': current }
+  const settings = { 'common.apiSource': current, 'download.loadBalance': false, 'download.loadBalanceSources': [], ...Object.fromEntries(['wy','tx','kg','kw','mg','local'].map(p => [`common.apiSource.${p}`, ''])) }
   const events = []
+  const lifecycle = []
+  const handlers = new Map()
   global.lx = {
     appSetting: settings,
     event_app: { async update_config(change, guard) {
@@ -53,7 +55,16 @@ const fixture = async(t, localRows = [], current = '') => {
     '@common/constants': constants,
     './config': { userApis: [] },
     './main': { closeWindow: async() => {} },
-    './rendererEvent/rendererEvent': { loadApi: async() => {}, init: () => {}, setAllowShowUpdateAlert: () => {} },
+    '@common/mainIpc': { mainOn: (name, fn) => handlers.set(name, fn) },
+    '../main': {
+      senderId: sender => sender.id,
+      closeWindow: id => lifecycle.push(['close', id]),
+      createWindow: async api => {
+        lifecycle.push(['open', api.id, api.version])
+        handlers.get('userApi_init')({ event: { sender: { id: api.id } }, params: { status: true, data: { sources: { tx: { actions: ['musicUrl'], qualitys: ['128k'] } } } } })
+      },
+    },
+    '@main/modules/winMain': { sendStatusChange: () => {}, sendShowUpdateAlert: () => {} },
     '@main/modules/winMain/main': { sendEvent: (name, params) => events.push({ name, params }) },
   })
   // A real HTTP client and real source storage mutation code, with only the
@@ -61,6 +72,10 @@ const fixture = async(t, localRows = [], current = '') => {
   const { createClient } = load('src/main/modules/webdav/client.ts')
   const { syncMobileSources } = load('src/main/modules/webdav/mobileSources.ts')
   const { getScript, getUserApis, importApi, removeApi } = load('src/main/modules/userApi/utils.ts')
+  const runtime = load('src/main/modules/userApi/rendererEvent/rendererEvent.ts')
+  runtime.init()
+  if (current) await runtime.setApi('sync')
+  t.after(() => runtime.unloadAll())
   const client = createClient(dav.config, 'user_apis.json')
   const file = '/dav/lx-music/user_apis.json'
   dav.directories.add('/dav/lx-music/')
@@ -68,7 +83,7 @@ const fixture = async(t, localRows = [], current = '') => {
   const read = () => JSON.parse(dav.files.get(file))
   const local = async() => Promise.all(getUserApis().map(async row => ({ ...row, script: await getScript(row.id) })))
   const run = (options = {}) => syncMobileSources({ client, target: 'a'.repeat(64), operation: 'sync', isCurrent: () => true, ...options })
-  return { dav, stores, writes, events, settings, seed, read, local, run, client, file, importApi, removeApi, failure }
+  return { dav, stores, writes, events, settings, seed, read, local, run, client, file, importApi, removeApi, failure, lifecycle, runtime }
 }
 
 test('equal script with different IDs keeps selection and local preferences, does not write cloud or sources', async t => {
@@ -95,9 +110,10 @@ test('first unequal sets conflict, explicit cloud choice removes selected source
   const resolved = await f.run({ operation: 'resolve', resolution: { side: 'remote', expected: first.conflict } })
   assert.equal(resolved.downloaded, true)
   assert.deepEqual((await f.local()).map(row => row.id), ['user_api_a', 'user_api_b'])
-  assert.equal(f.settings['common.apiSource'], 'user_api_a')
+  assert.equal(f.settings['common.apiSource'], 'temp')
   assert.equal(f.events.filter(row => row.params?.removed).length, 1)
-  assert.equal(f.events.find(row => row.params?.removed).params.removed.fallback, 'user_api_a')
+  assert.equal(f.events.find(row => row.params?.removed).params.removed.fallback, undefined)
+  assert.equal(f.lifecycle.some(event => event[0] === 'open' && event[1] === 'user_api_a'), false)
   assert.deepEqual(await f.run(), { uploaded: false, downloaded: false })
   assert.equal(f.events.filter(row => row.params?.removed).length, 1)
   assert.equal(f.writes.filter(row => row === 'userApi').length, 1)
@@ -116,7 +132,8 @@ test('concurrent adds merge in base order; replacing a mapped active source pres
   assert.equal((await f.local())[0].id, a.id)
   assert.equal((await f.local())[0].allowShowUpdateAlert, false)
   assert.equal(f.read().data.list[0].id, 'remote-id')
-  assert.equal(f.events.find(row => row.params?.reloadId).params.reloadId, a.id)
+  assert.ok(f.events.find(row => row.params?.invalidatedIds?.includes(a.id)))
+  assert.equal(f.lifecycle.filter(event => event[0] === 'open' && event[1] === a.id).length, 2)
   assert.deepEqual(await f.run(), { uploaded: false, downloaded: false })
   assert.equal(f.dav.requests.filter(row => row.method === 'PUT').length, 1)
 })
@@ -186,8 +203,8 @@ test('cloud removal of the last selected source clears the selection and notifie
   f.seed([])
   assert.equal((await f.run()).downloaded, true)
   assert.deepEqual(await f.local(), [])
-  assert.equal(f.settings['common.apiSource'], '')
-  assert.deepEqual(f.events.find(row => row.params?.removed).params.removed, {name: 'user_api_a', fallback: undefined})
+  assert.equal(f.settings['common.apiSource'], 'temp')
+  assert.deepEqual(f.events.find(row => row.params?.removed).params.removed, {name: 'user_api_a'})
   await f.run()
   assert.equal(f.events.filter(row => row.params?.removed).length, 1)
 })
@@ -217,23 +234,24 @@ test('failed active-source initialization can retry the same stable ID without i
   global.window = { lx: { apiInitPromise: [Promise.resolve(true), true, () => {}] } }
   t.after(() => { global.window = oldWindow })
   const selected = 'user_api_same'
-  const state = { list: [{ id: selected }], status: true, message: '' }
-  const appSetting = { 'common.apiSource': selected }
+  const state = { list: [{ id: selected }], status: true, message: '', apis: {} }
+  const appSetting = { 'common.apiSource': selected, 'download.loadBalance': false, 'download.loadBalanceSources': [] }
   const calls = []
   const load = createLoader({
-    '@renderer/store': { userApi: state, apiSource: { value: selected }, qualityList: { value: {} } },
+    '@common/utils/vueTools': { reactive: value => value },
+    '@renderer/store': { userApi: state, apiSource: { value: null }, qualityList: { value: {} } },
     '@renderer/store/setting': { appSetting, setApiSource: id => { appSetting['common.apiSource'] = id } },
     '@renderer/utils/ipc': { setUserApi: async id => { calls.push(id); if (calls.length === 1) throw new Error('init failed') } },
     '@renderer/utils/musicSdk': {},
     '@renderer/utils/musicSdk/api-source-info': [],
   })
   const { setUserApi } = load('src/renderer/core/apiSource.ts')
-  await setUserApi(selected, true)
+  await assert.rejects(setUserApi(), /init failed/)
   assert.equal(state.status, false)
   assert.notEqual(state.message, 'initing')
   assert.equal(appSetting['common.apiSource'], selected)
-  await setUserApi(selected)
-  assert.deepEqual(calls, [selected, selected])
+  await setUserApi()
+  assert.deepEqual(calls, ['sync', 'sync'])
   assert.deepEqual(state.list, [{ id: selected }])
 })
 
@@ -303,4 +321,44 @@ test('source backup failure blocks overwrite and retains current selection and r
   assert.equal(f.writes.includes('userApi'), false)
   assert.equal(f.dav.requests.filter(row => row.method === 'PUT').length, 0)
   assert.deepEqual(f.events, [])
+})
+
+test('deleting inherited global source selects only an already-loaded playback provider and disables unsupported inherited platforms', async t => {
+  const a = source('user_api_a')
+  const b = source('user_api_b')
+  const f = await fixture(t, [a, b], a.id)
+  // B already serves an explicitly selected platform and advertises only TX musicUrl.
+  f.settings['common.apiSource.kg'] = b.id
+  f.settings['common.apiSource.mg'] = 'temp'
+  f.settings['download.loadBalanceSources'] = ['tx:' + a.id, 'kg:' + b.id]
+  await f.runtime.setApi('sync')
+  f.seed([a, b])
+  await f.run()
+  f.seed([b])
+  assert.equal((await f.run()).downloaded, true)
+  assert.equal(f.settings['common.apiSource'], b.id)
+  assert.equal(f.settings['common.apiSource.tx'], '')
+  assert.equal(f.settings['common.apiSource.wy'], 'temp')
+  assert.equal(f.settings['common.apiSource.kg'], b.id)
+  assert.equal(f.settings['common.apiSource.mg'], 'temp')
+  assert.deepEqual(f.settings['download.loadBalanceSources'], ['kg:' + b.id])
+  assert.equal(f.lifecycle.filter(event => event[0] === 'open' && event[1] === b.id).length, 1)
+  assert.equal(f.events.filter(event => event.params?.removed).length, 1)
+})
+
+test('changing one script reloads that ID before new init status, unrelated runtime is retained', async t => {
+  const a = source('user_api_a')
+  const b = source('user_api_b')
+  const f = await fixture(t, [a,b], a.id)
+  f.settings['common.apiSource.kg'] = b.id
+  f.settings['download.loadBalance'] = true
+  f.settings['download.loadBalanceSources'] = ['tx:' + a.id]
+  await f.runtime.setApi('sync')
+  f.seed([a,b])
+  await f.run()
+  f.seed([source(a.id, 'new script'), b])
+  assert.equal((await f.run()).downloaded, true)
+  assert.equal(f.lifecycle.filter(event => event[0] === 'open' && event[1] === a.id).length, 2)
+  assert.equal(f.lifecycle.filter(event => event[0] === 'open' && event[1] === b.id).length, 1)
+  assert.ok(f.events.some(event => event.params?.invalidatedIds?.includes(a.id)))
 })
