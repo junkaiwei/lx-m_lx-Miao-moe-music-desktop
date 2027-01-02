@@ -84,9 +84,11 @@ export default () => {
       finishApiInit()
     }
     userApi.list = list
-    if (removed) toast(removed.fallback
-      ? t('user_api__sync_removed_fallback', removed)
-      : t('user_api__sync_removed', { name: removed.name }))
+    if (removed) {
+      toast(removed.fallback
+        ? t('user_api__sync_removed_fallback', removed)
+        : t('user_api__sync_removed', { name: removed.name }))
+    }
   })
 
   const rUserApiShowUpdateAlert = onShowUserApiUpdateAlert(({ params: info }) => {

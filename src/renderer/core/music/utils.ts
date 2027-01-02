@@ -43,7 +43,7 @@ export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.
 }
 
 // Playback matching excludes explicitly disabled platforms before searching.
-export const getOtherMusicSource = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, excludeSources: LX.OnlineSource[] = []) =>
+export const getOtherMusicSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, excludeSources: LX.OnlineSource[] = []) =>
   getOtherSource(musicInfo, isRefresh, [...new Set([...excludeSources, ...platforms.filter((source): source is Exclude<typeof source, 'local'> => source !== 'local' && !isPlaybackSourceEnabled(appSetting, source))])])
 
 export const buildLyricInfo = async(lyricInfo: MakeOptional<LX.Player.LyricInfo, 'rawlrcInfo'>): Promise<LX.Player.LyricInfo> => {

@@ -162,11 +162,13 @@ export const setApi = async(mode: string, invalidatedIds: string[] = [], removed
     const repaired = await repairSelections(list)
     const ids = [...new Set([...activeIds(global.lx.appSetting), ...getLoadBalanceApiIds(global.lx.appSetting)])]
     const invalidated = new Set(mode === 'reload' ? [...invalidatedIds, ...ids] : invalidatedIds)
-    for (const id of runtimes.keys()) if (mode === 'reload' || invalidated.has(id) || !ids.includes(id)) {
-      invalidated.add(id)
-      unloadApi(id)
+    for (const id of runtimes.keys()) {
+      if (mode === 'reload' || invalidated.has(id) || !ids.includes(id)) {
+        invalidated.add(id)
+        unloadApi(id)
+      }
     }
-    if (invalidatedIds.length || removedName || repaired || mode === 'reload') {
+    if (invalidatedIds.length || Boolean(removedName) || repaired || mode === 'reload') {
       const notification: LX.UserApi.SyncedUserApis = { list, invalidatedIds: [...invalidated] }
       if (repaired && removedName) notification.removed = { name: removedName, ...(repaired.fallback ? { fallback: repaired.fallback } : {}) }
       sendMainEvent(WIN_MAIN_RENDERER_EVENT_NAME.user_api_list_synced, notification)

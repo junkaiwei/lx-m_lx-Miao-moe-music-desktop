@@ -363,7 +363,6 @@ const migrateAppDataIfRequested = async() => {
     try { rmSync(file, { recursive: true, force: true }) } catch {}
   }
   await dialog.showMessageBox({ type: 'info', message: '数据迁移完成', detail: '已将 AppData 中的歌单与设置迁移到当前便携数据目录，旧 AppData 目录已保留。' })
-
 }
 
 export const prepareUserData = async() => {
