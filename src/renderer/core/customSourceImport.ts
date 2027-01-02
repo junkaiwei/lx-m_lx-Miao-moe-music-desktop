@@ -4,6 +4,7 @@ import { basename, readFileLimited, readLxConfigFile } from '@common/utils/nodej
 import { importUserApi } from '@renderer/utils/ipc'
 import { userApi } from '@renderer/store'
 import { importMusicFree } from '@renderer/store/musicFree'
+import { rememberUpdateUrl } from './userApiUpdates'
 
 export interface CustomSourceImportResult {
   imported: string[]
@@ -18,8 +19,11 @@ const normalizeScript = (raw: string) => {
   return script
 }
 
-const importLxScript = async(script: string) => {
-  const { apiList, apiInfo } = await importUserApi(script)
+const importLxScript = async(script: string, url?: string) => {
+  // The main process validates and persists the original link on the source
+  // record (`sourceUrl`); localStorage only mirrors it for the update panel.
+  const { apiList, apiInfo } = await importUserApi(script, url)
+  if (apiInfo.sourceUrl) rememberUpdateUrl(apiInfo.id, apiInfo.sourceUrl)
   userApi.list = apiList
   return apiInfo.name
 }
@@ -35,7 +39,7 @@ export const importCustomSource = async(input: { script: string, url?: string })
     const result = await importMusicFree({ ...input, script })
     return { imported: result.imported, errors: result.errors }
   }
-  return { imported: [await importLxScript(script)], errors: [] }
+  return { imported: [await importLxScript(script, input.url)], errors: [] }
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value != null && typeof value === 'object' && !Array.isArray(value)

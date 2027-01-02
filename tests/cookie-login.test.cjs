@@ -174,6 +174,7 @@ test('browser login collects all five platforms, Migu storage, and removes its i
 function rendererFixture({ embedded, browser, saveError } = {}) {
   const appSetting = {}
   const saved = []
+  const refreshes = []
   let cancel = () => {}
   const manager = loader({ '@renderer/store/setting': { appSetting } })('src/renderer/utils/cookieManager.ts')
   const coordinator = loader({
@@ -181,9 +182,12 @@ function rendererFixture({ embedded, browser, saveError } = {}) {
     '@renderer/utils/cookieManager': manager,
     '@renderer/utils/ipc': { loginCookieEmbedded: embedded ?? (async source => ({ cookie: cookieFor(source) })), loginCookie: browser ?? (async source => ({ cookie: cookieFor(source) })), cancelLoginCookieEmbedded: async() => { cancel(); return true } },
     './setting': { appSetting, updateSetting: async value => { if (saveError) throw saveError; saved.push(value); Object.assign(appSetting, value) } },
+    './songList/action': { clearSongListCache: () => refreshes.push('cache'), clearListDetail: () => {} },
+    './songList/state': { listInfo: { key: 'old' }, songListRefreshTick: { value: 0 } },
+    './home': { getAndSetHomeFeed: async source => refreshes.push(source) },
     './loginStatus': { COOKIE_SETTING_KEYS: Object.fromEntries(Object.keys(credentials).map(source => [source, 'cookie.' + source])), refreshLoginStatus() {} },
   })('src/renderer/store/platformLogin.ts')
-  return { ...coordinator, appSetting, saved, setCancel: callback => { cancel = callback } }
+  return { ...coordinator, appSetting, saved, refreshes, setCancel: callback => { cancel = callback } }
 }
 
 test('both renderer entry points save valid credentials for all five platforms', async() => {
@@ -195,6 +199,8 @@ test('both renderer entry points save valid credentials for all five platforms',
     assert.equal(f.platformLoginStates[source].success, true)
   }
   assert.equal(f.saved.length, 10)
+  assert.equal(f.refreshes.filter(source => source === 'cache').length, 10)
+  assert.equal(f.refreshes.filter(source => source === 'tx').length, 0)
 })
 
 test('switching to browser suppresses cancellation and cannot save a late embedded result', async() => {

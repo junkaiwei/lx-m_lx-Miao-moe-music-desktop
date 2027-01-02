@@ -17,19 +17,23 @@ module.exports = function loadSearchSdk(respond) {
   const overrides = new Map(Object.entries({
     'request.js': { httpFetch: request },
     'message.js': { requestMsg: messages },
+    '../store/setting.ts': { appSetting: {} },
     'index.js': { formatPlayTime: String, sizeFormate: String, formatPlayCount: String, dateFormat: String, decodeName: value => String(value ?? '') },
     'musicSdk/utils.js': { formatSingerName: (singers = [], key = 'name') => singers.map(s => s[key]).join('、'), toMD5: () => 'signature' },
     'musicSdk/kw/util.js': { formatSinger: name => name },
     'musicSdk/mg/songId.js': { default: async info => info.songmid, __esModule: true },
     'musicSdk/tx/utils/index.js': { signRequest: data => request('qq-signed', { data }).promise },
     'musicSdk/wy/utils/index.js': {
-      eapiRequest: (url, data) => request(url, { data }),
+      eapiRequest: (url, data, cookie) => request(url, { data, headers: { Cookie: cookie } }),
       weapiRequest: (url, data) => request('/weapi' + url, { data }),
     },
     'musicSdk/wy/utils/crypto.js': { weapi: data => data, linuxapi: data => data },
   }).map(([filename, value]) => [path.join(root, filename), value]))
   const load = filename => {
-    if (!path.extname(filename)) filename = overrides.has(filename + '.js') || fs.existsSync(filename + '.js') ? filename + '.js' : path.join(filename, 'index.js')
+    if (!path.extname(filename)) {
+      const candidates = [filename + '.js', filename + '.ts', path.join(filename, 'index.js'), path.join(filename, 'index.ts')]
+      filename = candidates.find(candidate => overrides.has(candidate) || fs.existsSync(candidate)) ?? candidates[0]
+    }
     if (overrides.has(filename)) return overrides.get(filename)
     if (cache.has(filename)) return cache.get(filename).exports
     const module = { exports: {} }
@@ -43,7 +47,10 @@ module.exports = function loadSearchSdk(respond) {
       console: { log() {}, warn: (...args) => logs.push(args.join(' ')) },
       setTimeout: (callback, ms) => { if (ms >= 10000) return setTimeout(callback, ms); waits.push(ms); queueMicrotask(callback) },
       clearTimeout,
-      require: name => name.startsWith('node:') ? require(name) : load(path.resolve(path.dirname(filename), name)),
+      require: name => name.startsWith('node:') ? require(name) :
+        name.startsWith('@common/') ? load(path.resolve('src/common', name.slice(8))) :
+          name.startsWith('@renderer/') ? load(path.resolve('src/renderer', name.slice(10))) :
+            load(path.resolve(path.dirname(filename), name)),
     }, { filename })
     return module.exports
   }

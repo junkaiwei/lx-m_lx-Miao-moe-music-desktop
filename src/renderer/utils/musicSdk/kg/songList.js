@@ -1,4 +1,5 @@
 import { httpFetch } from '../../request'
+import { withRequestDeadline } from '../../requestContext'
 import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
 import infSign from '@renderer/utils/musicSdk/kg/vendors/infSign.min'
 import { signatureParams } from './util'
@@ -243,7 +244,7 @@ export default {
       id: 'id_' + item.specialid,
       author: item.nickname,
       name: item.specialname,
-      time: dateFormat(item.publish_time || item.publishtime, 'Y-M-D'),
+      time: item.publish_time ? dateFormat(item.publish_time, 'Y-M-D') : '',
       img: item.img || item.imgurl,
       total: item.songcount,
       grade: item.grade,
@@ -950,18 +951,23 @@ export default {
 
   // 获取列表数据
   getList(sortId, tagId, page) {
-    let tasks = [this.getSongList(sortId, tagId, page)]
+    const tasks = [withRequestDeadline(12000, () => this.getSongList(sortId, tagId, page))]
     tasks.push(
       this.currentTagInfo.id === tagId
         ? Promise.resolve(this.currentTagInfo.info)
-        : this.getListInfo(tagId).then(info => {
+        : withRequestDeadline(1200, () => this.getListInfo(tagId)).then(info => {
           this.currentTagInfo.id = tagId
           this.currentTagInfo.info = Object.assign({}, info)
           return info
-        }),
+        }).catch(() => null),
     )
     if (!tagId && page === 1 && sortId === 'recommend') tasks.push(this.getSongListRecommend()) // 推荐排序（已由推荐模块处理，此处仅为兼容保留）
     return Promise.all(tasks).then(([list, info, recommendList]) => {
+      // 分页统计是独立请求。超时也要先显示歌单；满页时保留下一页入口。
+      if (!info) {
+        const limit = 20
+        info = { limit, page, source: 'kg', total: (page - 1) * limit + list.length + (list.length >= limit ? 1 : 0) }
+      }
       if (recommendList) list.unshift(...recommendList)
       return {
         list,

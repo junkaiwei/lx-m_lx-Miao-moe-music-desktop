@@ -4,13 +4,18 @@ import { LIST_IDS, QUALITYS } from './constants'
 import { toNewMusicInfo, fixNewMusicInfoQuality } from './utils/tools'
 import migrateSetting from './utils/migrateSetting'
 import { validateLibraryPreferences, type LibraryPreferences } from './library'
-import { isMusicFreeSource } from './musicFree'
+import { isMusicFreeSource, type MusicFreeRecord } from './musicFree'
+import { COOKIE_PLATFORMS, PortableDataError, normalizeCookies, normalizeMusicFreeRecords, normalizeUserApis, type CookieValues } from './portableData'
 
 export const BACKUP_IPC = { export: 'backup_export', preview: 'backup_preview', restore: 'backup_restore', discard: 'backup_discard' } as const
 export const MAX_BACKUP_FILE = 64 * 1024 * 1024
 export const MAX_BACKUP_EXPANDED = 256 * 1024 * 1024
-export const BACKUP_SECTIONS = ['playlists', 'settings', 'downloads', 'lyrics', 'plugins', 'library'] as const
+export const BACKUP_SECTIONS = ['playlists', 'settings', 'cookies', 'userApi', 'musicfree', 'downloads', 'lyrics', 'plugins', 'library'] as const
 export type BackupSection = typeof BACKUP_SECTIONS[number]
+// Complete source records live outside the settings section. These are the
+// only sections that are written through the source helpers on restore.
+export const BACKUP_SOURCE_SECTIONS = ['userApi', 'musicfree'] as const
+export type BackupSourceSection = typeof BACKUP_SOURCE_SECTIONS[number]
 export type BackupList = LX.List.UserListInfoFull
 export interface BackupPlugins {
   enabled: Record<string, boolean>
@@ -24,6 +29,12 @@ export interface BackupData {
   downloads?: LX.Download.ListItem[]
   lyrics?: Array<{ id: string, lyric: LX.Music.LyricInfo }>
   plugins?: BackupPlugins
+  // Five local account credentials, separate from WebDAV sharing.
+  cookies?: CookieValues
+  // Full LX source records: script text, version, update link and alert flag.
+  userApi?: LX.UserApi.UserApiInfoFull[]
+  // Full MusicFree records: script, variables, enabled flag and update link.
+  musicfree?: MusicFreeRecord[]
 }
 export interface BackupLibrary {
   preferences: LibraryPreferences
@@ -72,6 +83,45 @@ export const validateBackupSettings = (value: any): Partial<LX.AppSetting> => {
     Object.assign(result, { [key]: val })
   }
   return result
+}
+
+// Keep local backup validation errors in the stable `backup:invalid:<section>` format.
+const portableSection = <T>(location: string, normalize: (value: unknown) => T, value: unknown): T => {
+  try { return normalize(value) } catch (error) {
+    if (error instanceof PortableDataError) fail(location)
+    throw error
+  }
+}
+// Local backups keep credentials separate from ordinary settings.
+export const mergeBackupSettings = (settings: Partial<LX.AppSetting> | undefined, cookies: CookieValues | undefined): Partial<LX.AppSetting> | undefined => {
+  if (!settings && !cookies) return undefined
+  const result: Partial<LX.AppSetting> = { ...(settings ?? {}) }
+  if (cookies) {
+    for (const platform of COOKIE_PLATFORMS) Object.assign(result, { [`cookie.${platform}`]: cookies[platform] })
+  }
+  return result
+}
+export const backupSourceSections = (data: BackupData): BackupSourceSection[] => BACKUP_SOURCE_SECTIONS.filter(section => data[section] !== undefined)
+// Shared by the preview IPC so section counts have exactly one implementation.
+export const backupSectionCounts = (data: BackupData): Partial<Record<BackupSection, number>> => {
+  const counts: Partial<Record<BackupSection, number>> = {}
+  for (const section of BACKUP_SECTIONS) {
+    if (data[section] === undefined) continue
+    if (section === 'plugins') {
+      counts[section] = new Set([...Object.keys(data.plugins!.enabled), ...Object.keys(data.plugins!.preferences).map(name => name.replace(/\.json$/, ''))]).size
+    } else if (section === 'library') {
+      counts[section] = data.library!.versions.length + data.library!.listening.length + Object.keys(data.library!.preferences.lists).length
+    } else if (section === 'settings') {
+      counts[section] = Object.keys(data.settings ?? {}).length
+    } else if (section === 'cookies') {
+      // Count the platforms with a non-empty cookie; empty values still make
+      // the section selectable because they intentionally clear cookies.
+      counts[section] = COOKIE_PLATFORMS.filter(platform => !!data.cookies![platform]).length
+    } else {
+      counts[section] = (data[section] as unknown as unknown[]).length
+    }
+  }
+  return counts
 }
 
 // Original LX Music 2.12.6 export/import formats. These files are intentionally
@@ -237,6 +287,9 @@ export const validateBackupData = (value: any): BackupData => {
   if (value.downloads !== undefined) result.downloads = downloads(value.downloads)
   if (value.lyrics !== undefined) result.lyrics = lyrics(value.lyrics)
   if (value.plugins !== undefined) result.plugins = plugins(value.plugins)
+  if (value.cookies !== undefined) result.cookies = portableSection('cookies', normalizeCookies, value.cookies)
+  if (value.userApi !== undefined) result.userApi = portableSection('userApi', normalizeUserApis, value.userApi)
+  if (value.musicfree !== undefined) result.musicfree = portableSection('musicfree', normalizeMusicFreeRecords, value.musicfree)
   if (value.library !== undefined) {
     const library = value.library
     if (!record(library) || !Array.isArray(library.versions) || library.versions.length > 500 || !Array.isArray(library.listening) || library.listening.length > 50000 || !Array.isArray(library.tracks) || library.tracks.length > 500000) fail('library')

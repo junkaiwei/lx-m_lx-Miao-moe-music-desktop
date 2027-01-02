@@ -63,7 +63,7 @@ import {
   isCookieValid,
 } from '@renderer/utils/cookieManager'
 import { checkCookiePlaylists, syncAllPlaylists, syncCookiePlaylists } from '@renderer/utils/cookieSync'
-import { clearPlatformLoginState, loginPlatform, platformLoginStates } from '@renderer/store/platformLogin'
+import { refreshAfterLogin, clearPlatformLoginState, loginPlatform, platformLoginStates } from '@renderer/store/platformLogin'
 import { loginStatus, qqLoginVersion, refreshLoginStatus, accountStatus, checkAccount, recordAccountCheck, clearCookie } from '@renderer/store/loginStatus'
 
 export default {
@@ -153,6 +153,7 @@ export default {
           if (drafts[item.id] === value) {
             delete drafts[item.id]
             void checkAccount(item.id, true)
+            refreshAfterLogin(item.id)
           }
         }, () => {})
       }, 400))

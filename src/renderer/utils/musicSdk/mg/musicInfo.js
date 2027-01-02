@@ -1,5 +1,6 @@
 import { sizeFormate, formatPlayTime } from '../../index'
 import { createHttpFetch } from './utils'
+import { miguCoverUrl } from './coverUrl'
 import { formatSingerName } from '../utils'
 import { createRequestCache, scheduleDetailRequest } from '../requestCache'
 
@@ -55,8 +56,9 @@ export const filterMusicInfoList = (rawList) => {
             size,
           }
           break
+        case 'ZQ24':
         case 'ZQ':
-          size = sizeFormate(type.size ?? type.androidSize)
+          size = sizeFormate(Number(type.size) || Number(type.androidSize) || Number(type.asize) || Number(type.isize))
           types.push({ type: 'flac24bit', size })
           _types.flac24bit = {
             size,
@@ -124,8 +126,9 @@ export const filterMusicInfoListV5 = (rawList) => {
             size,
           }
           break
+        case 'ZQ24':
         case 'ZQ':
-          size = sizeFormate(type.size ?? type.androidSize)
+          size = sizeFormate(Number(type.size) || Number(type.androidSize) || Number(type.asize) || Number(type.isize))
           types.push({ type: 'flac24bit', size })
           _types.flac24bit = {
             size,
@@ -144,7 +147,7 @@ export const filterMusicInfoListV5 = (rawList) => {
       contentId: item.contentId,
       source: 'mg',
       interval: formatPlayTime(item.duration),
-      img: item.img3 || item.img2 || item.img1 || null,
+      img: miguCoverUrl(item.img3) || miguCoverUrl(item.img2) || miguCoverUrl(item.img1) || miguCoverUrl(item.albumImgs?.[0]?.img) || null,
       lrc: null,
       lrcUrl: item.lrcUrl,
       mrcUrl: item.mrcUrl,

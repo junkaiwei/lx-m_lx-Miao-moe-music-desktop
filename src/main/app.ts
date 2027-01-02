@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { app, shell, screen, nativeTheme, dialog } from 'electron'
 import { APP_ID, APP_NAME, APP_PROTOCOL_SCHEME, LEGACY_APP_PROTOCOL_SCHEME, URL_SCHEME_RXP } from '@common/constants'
 import Database from 'better-sqlite3'
@@ -14,6 +14,8 @@ import { migrateDBData } from './utils/migrate'
 import { setProxyByHost } from '@common/utils/request'
 import { flushStores } from '@main/utils/store'
 import { canNavigateCookieLoginWindow, isCookieLoginWindow } from '@main/utils/cookieLoginWindow'
+import { resolvePortableRoot, inspectLegacyAppDataDir, shouldPromptAppDataMigration } from './utils/userDataLocation'
+import { getUpdateRuntime } from './modules/winMain/updateRuntime'
 
 export const initGlobalData = () => {
   const envParams = parseEnvParams()
@@ -132,6 +134,8 @@ const legacyUserDataName = 'lx-music-desktop'
 const legacyRootFiles = ['config.json', 'data.json', 'hotKey.json', 'lyrics_edited.json', 'playList.json', 'userApi.json']
 const databaseFiles = new Set(['lx.data.db', 'lx.data.db-shm', 'lx.data.db-wal'])
 let legacyUserDataPath: string | null = null
+let portableAppDataCandidateDir: string | null = null
+let isPortableUserDataPath = false
 let prepareUserDataPromise: Promise<void> | null = null
 
 const assertNotLinked = (targetPath: string) => {
@@ -240,8 +244,130 @@ const migrateSharedUserData = async() => {
   }
 }
 
+const safeMtime = (target: string): number => {
+  try { return existsSync(target) ? statSync(target).mtimeMs : 0 } catch { return 0 }
+}
+
+const getMigrationMarkerPath = () => path.join(app.getPath('userData'), 'appdata-migration.json')
+
+const migrateAppDataIfRequested = async() => {
+  if (process.env.LX_M_DISABLE_APPDATA_PROMPT === '1') return
+  if (!isPortableUserDataPath || !portableAppDataCandidateDir || !app.isPackaged) return
+  const fullDir = portableAppDataCandidateDir
+  const candidate = inspectLegacyAppDataDir(path.dirname(fullDir), path.basename(fullDir), {
+    exists: existsSync,
+    isDirectory: target => { try { return statSync(target).isDirectory() } catch { return false } },
+    mtimeMs: safeMtime,
+  })
+  if (!candidate) return
+  const targetDb = path.join(global.lxDataPath, 'lx.data.db')
+  const targetConfig = path.join(global.lxDataPath, 'config_v2.json')
+  let dismissedSourceModifiedMs: number | undefined
+  try {
+    const marker = JSON.parse(readFileSync(getMigrationMarkerPath(), 'utf8'))
+    if (typeof marker?.dismissedSourceModifiedMs === 'number') dismissedSourceModifiedMs = marker.dismissedSourceModifiedMs
+  } catch {}
+  if (!shouldPromptAppDataMigration({
+    candidate,
+    targetLxDataDir: global.lxDataPath,
+    targetDbModifiedMs: safeMtime(targetDb),
+    targetConfigModifiedMs: safeMtime(targetConfig),
+    dismissedSourceModifiedMs,
+  })) return
+
+  const choice = await dialog.showMessageBox({
+    type: 'question',
+    buttons: ['迁移 AppData 数据', '暂不迁移', '不再提示'],
+    defaultId: 0,
+    cancelId: 1,
+    title: '检测到旧数据目录',
+    message: '检测到之前保存在 AppData 中的歌单与设置数据',
+    detail: `旧目录：${candidate.lxDataDir}\n新目录：${global.lxDataPath}\n\n新版便携模式将数据保存在程序目录下，当前便携目录中的数据早于 AppData 或为空。是否将旧目录的歌单、设置、自定义音源与登录状态迁移过来？（旧目录会保留不删除）`,
+  })
+  if (choice.response !== 0) {
+    try {
+      writeFileSync(getMigrationMarkerPath(), JSON.stringify({ dismissedSourceModifiedMs: choice.response === 2 ? candidate.modifiedMs : 0 }), 'utf8')
+    } catch {}
+    return
+  }
+
+  const targetUserData = app.getPath('userData')
+  assertSeparatedPaths(candidate.userDataDir, targetUserData)
+  assertNotLinked(candidate.lxDataDir)
+  assertNoLinkedItems(candidate.lxDataDir)
+  const targetRoot = path.join(targetUserData, 'LxDatas')
+  const tempPath = `${targetRoot}.migrating-${process.pid}`
+  const suffix = `.before-migration-${Date.now()}`
+  const backupTarget = targetRoot + suffix
+  const sourceState = path.join(candidate.userDataDir, 'Local State')
+  const targetState = path.join(targetUserData, 'Local State')
+  const stagedState = targetState + `.migrating-${process.pid}`
+  const backupState = targetState + suffix
+  const stagedMarker = getMigrationMarkerPath() + `.migrating-${process.pid}`
+  const copyState = existsSync(sourceState) && existsSync(path.join(candidate.lxDataDir, 'credentials.json'))
+  let movedExisting = false
+  let installedData = false
+  let movedState = false
+  let installedState = false
+  try {
+    mkdirSync(tempPath, { recursive: true })
+    copyRegularDirectory(candidate.lxDataDir, tempPath)
+    const sourceDatabase = path.join(candidate.lxDataDir, 'lx.data.db')
+    if (existsSync(sourceDatabase)) await backupDatabase(sourceDatabase, path.join(tempPath, 'lx.data.db'))
+    for (const name of readdirSync(candidate.lxDataDir)) {
+      if (databaseFiles.has(name)) continue
+      const from = path.join(candidate.lxDataDir, name)
+      const to = path.join(tempPath, name)
+      if (lstatSync(from).isFile()) copyFileSync(from, to)
+    }
+    if (copyState) copyFileSync(sourceState, stagedState)
+    writeFileSync(stagedMarker, JSON.stringify({ migratedAt: Date.now(), dismissedSourceModifiedMs: candidate.modifiedMs }), 'utf8')
+
+    if (existsSync(targetRoot)) {
+      renameSync(targetRoot, backupTarget)
+      movedExisting = true
+    }
+    renameSync(tempPath, targetRoot)
+    installedData = true
+    if (copyState) {
+      if (existsSync(targetState)) {
+        renameSync(targetState, backupState)
+        movedState = true
+      }
+      renameSync(stagedState, targetState)
+      installedState = true
+    }
+    // Commit the marker last; until then the old directory and vault state remain recoverable.
+    renameSync(stagedMarker, getMigrationMarkerPath())
+  } catch (error) {
+    let restored = true
+    try {
+      if (installedData) rmSync(targetRoot, { recursive: true, force: true })
+      if (movedExisting) renameSync(backupTarget, targetRoot)
+    } catch { restored = false }
+    try {
+      if (installedState) rmSync(targetState, { force: true })
+      if (movedState) renameSync(backupState, targetState)
+    } catch { restored = false }
+    for (const file of [tempPath, stagedState, stagedMarker]) {
+      try { rmSync(file, { recursive: true, force: true }) } catch {}
+    }
+    await dialog.showMessageBox({
+      type: 'error',
+      message: '数据迁移失败',
+      detail: `迁移 AppData 数据失败，${restored ? '已恢复原便携数据目录。' : '未能完整恢复，原数据备份已保留。'}\n${String(error)}`,
+    })
+    return
+  }
+  for (const file of [backupTarget, backupState]) {
+    try { rmSync(file, { recursive: true, force: true }) } catch {}
+  }
+  await dialog.showMessageBox({ type: 'info', message: '数据迁移完成', detail: '已将 AppData 中的歌单与设置迁移到当前便携数据目录，旧 AppData 目录已保留。' })
+
+}
+
 export const prepareUserData = async() => {
-  await (prepareUserDataPromise ??= migrateSharedUserData().then(() => {
+  await (prepareUserDataPromise ??= migrateAppDataIfRequested().then(migrateSharedUserData).then(() => {
     if (!existsSync(global.lxDataPath)) mkdirSync(global.lxDataPath, { recursive: true })
   }))
 }
@@ -253,26 +379,41 @@ export const setUserDataPath = () => {
   // 未打包的开发运行使用独立数据目录，避免升级安装版数据库或抢占单例锁
   const userDataName = app.isPackaged ? APP_NAME : `${APP_NAME} Dev`
 
-  // windows平台下如果应用目录下存在 portable 文件夹则将数据存在此文件下
-  if (process.platform == 'win32') {
-    const executableDir = process.env.PORTABLE_EXECUTABLE_DIR ?? path.dirname(app.getPath('exe'))
-    const portablePath = path.join(executableDir, 'portable')
-    if (existsSync(portablePath)) {
-      assertNotLinked(portablePath)
-      app.setPath('appData', portablePath)
-      userDataPath = path.join(portablePath, 'userData')
-      mkdirSync(userDataPath, { recursive: true })
-      validateUserDataPath(userDataPath)
-      app.setPath('userData', userDataPath)
-    } else {
-      const appDataPath = app.getPath('appData')
-      userDataPath = path.join(appDataPath, userDataName)
-      legacyUserDataPath = app.isPackaged ? path.join(appDataPath, legacyUserDataName) : null
-      mkdirSync(userDataPath, { recursive: true })
-      validateUserDataPath(userDataPath, legacyUserDataPath)
-      app.setPath('userData', userDataPath)
+  // Green portable releases are identified by their packaged runtime marker;
+  // single-file releases by the launcher environment. Both store their entire
+  // profile in the program directory instead of the user's AppData folder.
+  const portableRoot = resolvePortableRoot({
+    platform: process.platform as NodeJS.Platform,
+    isPackaged: app.isPackaged,
+    exePath: app.getPath('exe'),
+    edition: getUpdateRuntime().edition,
+    portableExecutableDir: process.env.PORTABLE_EXECUTABLE_DIR,
+    portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
+    hasPortableDirectory: portableDirectory => existsSync(portableDirectory),
+  })
+  if (portableRoot != null) {
+    const realAppData = app.getPath('appData')
+    portableAppDataCandidateDir = path.join(realAppData, userDataName)
+    isPortableUserDataPath = true
+    const portablePath = path.join(portableRoot, 'portable')
+    assertNotLinked(portablePath)
+    userDataPath = path.join(portablePath, 'userData')
+    mkdirSync(userDataPath, { recursive: true })
+    validateUserDataPath(userDataPath)
+    app.setPath('appData', portablePath)
+    app.setPath('userData', userDataPath)
+    app.setPath('sessionData', userDataPath)
+    for (const name of ['logs', 'crashDumps', 'temp', 'downloads'] as const) {
+      const dir = path.join(name === 'logs' ? userDataPath : portablePath, name)
+      assertNotLinked(dir)
+      mkdirSync(dir, { recursive: true })
+      app.setPath(name, dir)
     }
+    process.env.TEMP = process.env.TMP = app.getPath('temp')
+    defaultSetting['download.savePath'] = app.getPath('downloads')
   } else {
+    isPortableUserDataPath = false
+    portableAppDataCandidateDir = null
     const appDataPath = app.getPath('appData')
     userDataPath = path.join(appDataPath, userDataName)
     legacyUserDataPath = app.isPackaged ? path.join(appDataPath, legacyUserDataName) : null

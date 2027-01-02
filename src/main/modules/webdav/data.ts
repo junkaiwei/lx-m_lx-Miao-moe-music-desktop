@@ -12,7 +12,7 @@ const finite = (value: unknown): value is number => typeof value == 'number' && 
 const deviceSettings = new Set([
   'version', 'common.apiSource', 'common.isAgreePact', 'common.windowSizeId',
   'common.windowWidth', 'common.windowHeight',
-  'ui.lowPowerMode',
+  'ui.lowPowerMode', 'download.loadBalance', 'download.loadBalanceSources',
   'download.savePath', 'player.mediaDeviceId', 'player.soundEffect.convolution.fileName',
   'miniPlayer.x', 'miniPlayer.y', 'miniPlayer.width', 'miniPlayer.height',
   'desktopLyric.x', 'desktopLyric.y', 'desktopLyric.width', 'desktopLyric.height',
@@ -45,7 +45,7 @@ export const mergeCloudSettings = (local: Partial<LX.AppSetting>, remote: Partia
   ({ ...remote, ...local })
 
 export const canIgnoreSetting = (key: string) => Object.hasOwn(defaultSetting, key) &&
-  !deviceSettings.has(key) && !/^(sync|cookie|network|openAPI)\./.test(key)
+  !deviceSettings.has(key) && !/^(sync|cookie|network|openAPI|plugin|common\.apiSource|common\.accountFirst)\./.test(key)
 
 export const portableSettings = (settings: Partial<LX.AppSetting>): Partial<LX.AppSetting> => {
   const result: Partial<LX.AppSetting> = {}

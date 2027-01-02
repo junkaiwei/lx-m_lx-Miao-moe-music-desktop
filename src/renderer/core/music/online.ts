@@ -1,13 +1,14 @@
 import { updateListMusics } from '@renderer/store/list/action'
+import { directCover } from '@renderer/utils/musicCover'
 import { allMusicList } from '@renderer/store/list/state'
 import { isMusicFreeSource } from '@common/musicFree'
+import { isPlaybackSourceEnabled } from '@common/sourceRoutes'
 import { appSetting } from '@renderer/store/setting'
 import { qualityList } from '@renderer/store'
 import { playMusicInfo } from '@renderer/store/player/state'
 import {
   saveLyric,
   saveMusicUrl,
-  getMusicUrl as getStoreMusicUrl,
 } from '@renderer/utils/ipc'
 import { fetchAndApplyDetailedQuality } from '@renderer/utils/musicSdk/wy/musicDetail'
 import {
@@ -19,6 +20,8 @@ import {
   handleGetOnlineMusicUrl,
   handleGetOnlinePicUrl,
   getCachedLyricInfo,
+  isEphemeralMusicUrl,
+  getCachedOnlineUrl,
 } from './utils'
 import { recordDetailedQuality } from './qualityProbe'
 
@@ -90,12 +93,12 @@ export const getMusicUrl = async({ musicInfo, quality, isRefresh, allowToggleSou
 
   //   // return Promise.reject(new Error('该歌曲没有可播放的音频'))
   // }
-  const currentMusicInfo = await resolveDetailedQuality(musicInfo, quality ?? appSetting['player.playQuality'])
+  const currentMusicInfo = isPlaybackSourceEnabled(appSetting, musicInfo.source) ? await resolveDetailedQuality(musicInfo, quality ?? appSetting['player.playQuality']) : musicInfo
 
   // 先按候选音质顺序探测缓存，命中即可直接播放（无需等待音源初始化）
-  if (!isRefresh && !isMusicFreeSource(currentMusicInfo.source)) {
-    for (const itemQuality of getTryQualityList(quality ?? appSetting['player.playQuality'], currentMusicInfo, quality != null)) {
-      const cachedUrl = await getStoreMusicUrl(currentMusicInfo, itemQuality)
+  if (!isRefresh && isPlaybackSourceEnabled(appSetting, currentMusicInfo.source) && !isMusicFreeSource(currentMusicInfo.source)) {
+    for (const itemQuality of getTryQualityList(quality ?? appSetting['player.playQuality'], currentMusicInfo)) {
+      const cachedUrl = await getCachedOnlineUrl(currentMusicInfo, itemQuality)
       if (cachedUrl) {
         setLastTryQuality(currentMusicInfo.id, itemQuality)
         return cachedUrl
@@ -104,9 +107,11 @@ export const getMusicUrl = async({ musicInfo, quality, isRefresh, allowToggleSou
   }
 
   return handleGetOnlineMusicUrl({ musicInfo: currentMusicInfo, quality, onToggleSource, isRefresh, allowToggleSource }).then(({ url, quality: targetQuality, musicInfo: targetMusicInfo, isFromCache }) => {
+    if (!isPlaybackSourceEnabled(appSetting, targetMusicInfo.source)) throw new Error('Playback source changed')
     setLastTryQuality(currentMusicInfo.id, targetQuality)
+    if (isEphemeralMusicUrl(url)) return url
     if (targetMusicInfo.id != currentMusicInfo.id && !isFromCache && !isMusicFreeSource(targetMusicInfo.source)) void saveMusicUrl(targetMusicInfo, targetQuality, url)
-    if (!isMusicFreeSource(currentMusicInfo.source) && !isMusicFreeSource(targetMusicInfo.source)) void saveMusicUrl(currentMusicInfo, targetQuality, url)
+    if (currentMusicInfo.source === targetMusicInfo.source && !isMusicFreeSource(currentMusicInfo.source)) void saveMusicUrl(currentMusicInfo, targetQuality, url)
     return url
   })
 }
@@ -118,7 +123,8 @@ export const getPicUrl = async({ musicInfo, listId, isRefresh, allowToggleSource
   allowToggleSource?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
 }): Promise<string> => {
-  if (musicInfo.meta.picUrl && !isRefresh) return musicInfo.meta.picUrl
+  const direct = !isRefresh && directCover(musicInfo)
+  if (direct) return direct
   return handleGetOnlinePicUrl({ musicInfo, onToggleSource, isRefresh, allowToggleSource }).then(({ url, musicInfo: targetMusicInfo, isFromCache }) => {
     // picRequest = null
     if (listId) {

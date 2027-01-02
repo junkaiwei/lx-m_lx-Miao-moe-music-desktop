@@ -20,10 +20,15 @@ interface IndexedGroup { id: string, title: string, entries: SearchEntry[] }
 
 const aliases: Record<string, string> = {
   setting__basic_theme: '深色模式 夜间模式 浅色模式',
-  setting__basic_source: '音源',
+  setting__basic_source: '音源 单平台 分平台 插件 自动更新 更新链接',
+  setting__cookie: '账号 Cookie',
+  setting__sync_webdav: '同步 WebDAV 歌单 Cookie 音源插件 自定义源 账号 忽略',
+  setting__download_data_embed: 'Ogg Vorbis Opus MP3 FLAC 嵌入歌词 嵌入封面',
   setting__play_playQuality: '播放音质 音质优先级',
   setting__advanced_ui_anim_speed: '动画速度',
   setting__download_path: '下载目录 保存位置',
+  setting__download_load_balance: '多音源 多源 负载均衡 轮询 下载 换源 load balance round robin',
+  setting__play_preload_next: '预加载 预取 播放链接 下一首 提前 preload prefetch',
 }
 
 // Index translations once per locale/catalog change, rather than scanning every

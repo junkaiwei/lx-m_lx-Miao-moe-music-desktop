@@ -30,9 +30,9 @@
               <div v-else class="num">{{ getSourceIndex(item) + 1 }}</div>
             </transition>
           </div>
-          <div class="list-item-cell no-select" :class="$style.cover" style="flex: 0 0 var(--music-column-cover); padding: 0 6px;" data-music-cell="cover">
-            <common-cover-image v-if="!coverErrorSet.has(getCoverKey(item))" :music-info="item" :size="appSetting['list.coverSize']" alt="" @error="handleCoverError(item)" />
-            <svg v-else version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="60%" height="60%" viewBox="0 0 24 24" space="preserve">
+          <div v-if="appSetting['list.isShowCover']" class="list-item-cell no-select" :class="$style.cover" style="flex: 0 0 var(--music-column-cover); padding: 0 6px;" data-music-cell="cover">
+            <common-cover-image :music-info="item" :size="appSetting['list.coverSize']" alt="" />
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="60%" height="60%" viewBox="0 0 24 24" space="preserve">
               <use xlink:href="#icon-music" />
             </svg>
           </div>
@@ -60,7 +60,7 @@
           </div>
           <div class="list-item-cell" style="flex: 0 0 var(--music-column-time);" data-music-cell="time"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
           <div class="list-item-cell" style="flex: 0 0 var(--music-column-action); padding-left: 0; padding-right: 0;" data-music-cell="action">
-            <material-list-buttons :index="getSourceIndex(item)" :download-btn="assertApiSupport(item.source) && item.source != 'local'" @btn-click="handleListBtnClick" />
+            <material-list-buttons :index="getSourceIndex(item)" :download-btn="canDownloadFromSource(item.source)" @btn-click="handleListBtnClick" />
           </div>
         </div>
       </base-virtualized-list>
@@ -84,9 +84,9 @@
               <div v-else class="num">{{ getSourceIndex(item) + 1 }}</div>
             </transition>
           </div>
-          <div class="list-item-cell no-select" :class="$style.cover" style="flex: 0 0 var(--music-column-cover); padding: 0 6px;" data-music-cell="cover">
-            <common-cover-image v-if="!coverErrorSet.has(getCoverKey(item))" :music-info="item" :size="appSetting['list.coverSize']" alt="" @error="handleCoverError(item)" />
-            <svg v-else version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="60%" height="60%" viewBox="0 0 24 24" space="preserve">
+          <div v-if="appSetting['list.isShowCover']" class="list-item-cell no-select" :class="$style.cover" style="flex: 0 0 var(--music-column-cover); padding: 0 6px;" data-music-cell="cover">
+            <common-cover-image :music-info="item" :size="appSetting['list.coverSize']" alt="" />
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="60%" height="60%" viewBox="0 0 24 24" space="preserve">
               <use xlink:href="#icon-music" />
             </svg>
           </div>
@@ -145,10 +145,10 @@
 </template>
 
 <script>
-import { computed, reactive, ref, watch, nextTick } from '@common/utils/vueTools'
+import { computed, ref, watch, nextTick } from '@common/utils/vueTools'
 import { clipboardWriteText } from '@common/utils/electron'
 import { assertApiSupport } from '@renderer/store/utils'
-import { getCoverKey } from '@renderer/utils/musicCover'
+import { canDownloadFromSource } from '@renderer/core/downloadLoadBalance'
 import SearchBar from './components/SearchBar.vue'
 import MusicToggleModal from './components/MusicToggleModal.vue'
 import useListInfo from './useListInfo'
@@ -244,11 +244,6 @@ export default {
       return restoreScroll(scrollIndex, isAnimation)
     }
 
-    const coverErrorSet = reactive(new Set())
-    const handleCoverError = (item) => {
-      coverErrorSet.add(getCoverKey(item))
-    }
-
     const {
       rightClickSelectedIndex,
       selectedIndex,
@@ -329,7 +324,6 @@ export default {
       showMenu,
       menuClick,
     } = useMenu({
-      assertApiSupport,
       emit,
 
       handleShowDownloadModal,
@@ -440,6 +434,7 @@ export default {
 
       handleListRightClick,
       assertApiSupport,
+      canDownloadFromSource,
 
       isShowListAdd,
       isMove,
@@ -478,12 +473,9 @@ export default {
       selectedToggleSource,
       toggleSource,
 
-      handleCoverError,
       isLoading,
       loadError,
       retryList,
-      getCoverKey,
-      coverErrorSet,
       canOpenEntity,
       getSingerNames,
       openEntityDetail,

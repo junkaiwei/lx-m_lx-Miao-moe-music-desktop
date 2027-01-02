@@ -98,9 +98,13 @@ export const initHomeFeed = async() => {
       if (data?.sources) {
         for (const [source, feed] of Object.entries(data.sources)) {
           if (feed && feedSources.includes(source as LX.OnlineSource)) {
-            const restored = { ...emptyFeed(), ...feed }
+            const cached = { ...emptyFeed(), ...feed }
+            // 旧版咪咕缓存把栏目标题当作歌单，缺少资源类型，不能继续展示。
+            if (source === 'mg') {
+              cached.playlists = cached.playlists.filter(item => 'resType' in item && item.resType === '2021')
+            }
             // Old caches weren't scoped to a QQ account.
-            feeds[source as LX.OnlineSource] = source === 'tx' ? withoutQQPersonalData(restored) : restored
+            feeds[source as LX.OnlineSource] = source === 'tx' ? withoutQQPersonalData(cached) : cached
           }
         }
       }
@@ -123,14 +127,22 @@ const persist = () => {
   saveHomeFeed({ lastSource: currentSource.value as LX.OnlineSource, sources })
 }
 
-const fetchFeedParts = async(source: LX.OnlineSource, prev: SourceFeedState | undefined) => {
+const fetchFeedParts = async(source: LX.OnlineSource, prev: SourceFeedState | undefined, isCurrent: () => boolean) => {
   if (source.startsWith('musicfree_')) throw new Error('MusicFree home feed is not available')
   const cookieSource = source as Exclude<LX.OnlineSource, `musicfree_${string}`>
   const sdk = music[source]
   // 并行拉取四个板块，单项失败时回落到上一次缓存（无缓存则留空），不阻塞其他板块
   const [playlists, hotWords, boards, favorites] = await Promise.all([
     sdk?.recommend?.getRecommendList(1, PLAYLIST_LIMIT)
-      .then((result: { list: HomePlaylistItem[] }) => result.list ?? [])
+      .then((result: { list: HomePlaylistItem[] }) => {
+        const list = (result.list ?? []).slice(0, PLAYLIST_LIMIT)
+        // 不等收藏、榜单及其后续的热门歌曲请求，优先呈现歌单。
+        if (list.length && isCurrent()) {
+          feeds[source] = { ...(prev ?? emptyFeed()), playlists: list, playlistsAt: Date.now(), playlistsOffline: false }
+          feedError[source] = false
+        }
+        return list
+      })
       .catch(() => null),
     sdk?.hotSearch?.getList()
       .then((result: { source: string, list: string[] }) => result.list.slice(0, HOT_WORDS_LIMIT))
@@ -198,7 +210,7 @@ export const getAndSetHomeFeed = async(source: LX.OnlineSource, isRefresh = fals
   const version = qqLoginVersion.value
   const isCurrent = () => source !== 'tx' || version === qqLoginVersion.value
   try {
-    const next = await fetchFeedParts(source, prev)
+    const next = await fetchFeedParts(source, prev, isCurrent)
     if (!isCurrent()) return
     feeds[source] = next
     // 推荐歌单拉空且此前无缓存时视为失败，供界面展示重试入口

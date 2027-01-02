@@ -48,6 +48,7 @@ function fixture(disk, getPic, worker) {
   const exports = {}
   const modules = {
     './requestContext': requestContext,
+    './musicSdk/mg/coverUrl': require('./helpers/load-typescript.cjs')()('src/renderer/utils/musicSdk/mg/coverUrl.js'),
     '@renderer/utils/musicSdk': { default: { wy: { getPic }, local: { getPic } } },
     '@renderer/store': { userApi: { apis: {} } },
     '@renderer/utils': { toOldMusicInfo: value => value },
@@ -62,6 +63,11 @@ function playerFixture(cover, getPic) {
   const modules = {
     '@renderer/utils/requestContext': requestContext,
     '@common/musicFree': require('./helpers/load-typescript.cjs')()('src/common/musicFree.ts'),
+    '@common/sourceRoutes': require('./helpers/load-typescript.cjs')()('src/common/sourceRoutes.ts'),
+    '@common/qmc': require('./helpers/load-typescript.cjs')()('src/common/qmc.ts'),
+    '@renderer/components/common/downloadQuality': require('./helpers/load-typescript.cjs')()('src/renderer/components/common/downloadQuality.js'),
+    '@renderer/core/apiSource': { providerStatus: new Map() },
+    '@renderer/core/userApiApis': {},
     '@renderer/utils/musicSdk/requestCache': require('./helpers/load-typescript.cjs')()('src/renderer/utils/musicSdk/requestCache.js'),
     '@renderer/store': { qualityList: [] },
     '@renderer/store/utils': {},

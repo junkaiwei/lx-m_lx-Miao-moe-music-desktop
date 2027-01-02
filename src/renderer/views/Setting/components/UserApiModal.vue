@@ -3,7 +3,7 @@ material-modal(:show="modelValue" bg-close teleport="#view" @close="handleClose"
   main.scroll(:class="$style.main" data-user-api-manager)
     h2 {{ $t('user_api__title') }}
     ul.scroll(v-if="apiList.length" :class="$style.content")
-      li(v-for="api in apiList" :key="api.id" :data-source-id="api.id" :data-musicfree-id="isMusicFreeSource(api.id) ? api.id : undefined" :class="[$style.listItem, {[$style.active]: appSetting['common.apiSource'] == api.id}]")
+      li(v-for="api in apiList" :key="api.id" :data-source-id="api.id" :data-musicfree-id="isMusicFreeSource(api.id) ? api.id : undefined" :class="[$style.listItem, {[$style.active]: enabledIds.includes(api.id)}]")
         div(:class="$style.listLeft")
           h3
             | {{ api.name }}
@@ -45,6 +45,7 @@ import { formatError } from '@common/utils/errorMessage'
 import { showSelectDialog, setAllowShowUserApiUpdateAlert } from '@renderer/utils/ipc'
 import { isMusicFreeSource } from '@common/musicFree'
 import { openUrl } from '@common/utils/electron'
+import { activeIds } from '@common/sourceRoutes'
 import { removeLxSource } from '@renderer/core/apiSource'
 import { userApi } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
@@ -85,6 +86,7 @@ export default {
     return {
       userApi,
       apiList,
+      enabledIds: computed(() => activeIds(appSetting)),
       appSetting,
       isShowOnlineImportModal,
       isMusicFreeSource,

@@ -2,6 +2,8 @@ import { DOWNLOAD_STATUS, QUALITYS } from '@common/constants'
 import { buildLyrics } from './lrcTool'
 import { writeFileAtomic } from '@common/utils/atomicFile'
 import { formatDownloadFileName } from '@common/utils/download/fileName'
+import { isMusicFreeSource } from '@common/musicFree'
+import { getDeclaredMusicType } from '@renderer/components/common/downloadQuality'
 
 /**
  * 保存歌词文件
@@ -47,8 +49,13 @@ export const getExt = (type: string): LX.Download.FileExt => {
  * @param qualityList
  */
 export const getMusicType = (musicInfo: LX.Music.MusicInfoOnline, type: LX.Quality, qualityList: LX.QualityList): LX.Quality => {
+  // 未声明的源不要强行压成 128k：把用户选择的档位保留到下载时，交给
+  // 负载均衡池（可能声明 FLAC）或自定义源自己决定，避免任务创建阶段就丢掉高音质。
   let list = qualityList[musicInfo.source]
-  if (!list) return '128k'
+  if (!list) return type
+  // 自定义源（MusicFree 除外）声明的 qualitys 就是可用档位清单，不再用
+  // 歌曲元数据 _qualitys 二次过滤；未声明所选档位时按 QUALITYS 顺序降级。
+  if (!isMusicFreeSource(musicInfo.source)) return getDeclaredMusicType(type, list) as LX.Quality
   if (!list.includes(type)) type = list[list.length - 1]
   const rangeType = QUALITYS.slice(QUALITYS.indexOf(type))
   for (const type of rangeType) {

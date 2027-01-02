@@ -11,15 +11,29 @@ function fixture(t, options={}){
   const list=options.list||[task('a')], callbacks=[],started=[],startArgs=[],stopped=[],saved=[],created=[],toasts=[],events={}
   const existingPaths=new Set(list.map(item=>item.metadata.filePath).filter(Boolean))
   let lyrics=0, writes=0, fail=false, writeGate=gate()
-  const settings={'download.maxDownloadNum':1,'download.skipExistFile':false,'download.isEmbedLyric':true,'download.isDownloadLrc':true,'download.autoResume':true,'download.savePath':'C:/downloads','download.fileName':'歌名 - 歌手','download.maxTaskSizeMiB':0,'download.maxBatchSizeMiB':0,...options.settings}
+  const settings={'common.apiSource':'user_api_default','download.maxDownloadNum':1,'download.skipExistFile':false,'download.isEmbedLyric':true,'download.isDownloadLrc':true,'download.autoResume':true,'download.savePath':'C:/downloads','download.fileName':'歌名 - 歌手','download.maxTaskSizeMiB':0,'download.maxBatchSizeMiB':0,...options.settings}
+  const qualityList={value:options.playbackQualitys||{kw:['128k','320k']}}
+  const providerStatus=options.pool||new Map()
+  const balance=loader({
+    '@renderer/store':{qualityList}, '@renderer/store/setting':{appSetting:settings},
+    '@renderer/core/apiSource':{loadBalanceProviderStatus:providerStatus},
+    '@renderer/core/userApiApis':{createUserApiSourceApis:api=>({apis:api.fakeApis})},
+    '@renderer/utils/ipc':{}, '@renderer/utils':{toOldMusicInfo:info=>info},
+  })('src/renderer/core/downloadLoadBalance.ts')
+  const createInfo=options.realWorker && loader({'./lrcTool':{}})('src/renderer/worker/download/utils.ts').createDownloadInfo
+  const {isMusicFreeMediaUrl}=loader()('src/common/musicFree.ts')
+  const {isQmcStreamUrl}=loader()('src/common/qmc.ts')
   global.window={i18n:{t:key=>key},app_event:{downloadListUpdate(){}},addEventListener:(name,fn)=>{events[name]=fn},lx:{worker:{download:{
     startTask:async(info,_path,_skip,callback,...args)=>{started.push(info.id);startArgs.push(args);callbacks.push(callback)},pauseTask:async id=>{stopped.push(id)},setRateLimit:async()=>{},
-    createDownloadTasks:async(songs,quality)=>songs.map(song=>{const info=task(song.id);info.status='waiting';info.metadata.filePath='';info.metadata.musicInfo=song;info.metadata.quality=quality;return info}),
+    createDownloadTasks:async(songs,quality,name,tiers,listId)=>songs.map(song=>{if(createInfo)return createInfo(song,quality,name,tiers,listId);const info=task(song.id);info.status='waiting';info.metadata.filePath='';info.metadata.musicInfo=song;info.metadata.quality=quality;return info}),
     writeMeta:async()=>{writes++;await writeGate.promise;if(fail)throw Object.assign(Error('disk full'),{code:'ENOSPC'})},saveLrc:async()=>{},
   }}}}
   const actions=loader({
     '@renderer/utils/ipc':{downloadTasksGet:async()=>structuredClone(list),downloadTasksUpdate:async rows=>{saved.push(...structuredClone(rows))},downloadTasksRemove:async()=>{},downloadTasksCreate:async rows=>{created.push(...structuredClone(rows))},getDownloadDiskSpace:async()=>({availableBytes:options.freeBytes??1e12,totalBytes:2e12})},
     './state':{downloadList:list},'@common/utils/vueTools':{markRaw:x=>x,toRaw:x=>x},
+    '@renderer/core/music/utils':{isEphemeralMusicUrl:url=>isMusicFreeMediaUrl(url)||isQmcStreamUrl(url)},
+    '@renderer/core/downloadLoadBalance':balance,
+    '@renderer/utils/request':{getAudioFileSize:async()=>{throw Error('unexpected size probe')}},
     '@renderer/core/music/online':{getMusicUrl:options.url|| (async()=> 'https://audio.test/new'),getLyricInfo:async()=>{lyrics++;return{lyric:'[00:01.000] line'}},getPicUrl:async()=>''},
     '../setting':{appSetting:settings},'..':{qualityList:{value:{kw:['128k','320k']}}},'@renderer/worker/utils':{proxyCallback:x=>x},'@renderer/utils':{joinPath:path.join,arrPush:(a,b)=>a.push(...b)},
     '@common/constants':{DOWNLOAD_STATUS:{RUN:'run',WAITING:'waiting',PAUSE:'pause',ERROR:'error',COMPLETED:'completed'}},'../index':{proxy:options.proxy||{}},'./utils':{buildSavePath:()=> 'C:/downloads'},
@@ -132,4 +146,25 @@ test('C15: priority chooses queued tasks first and reconnect does not resume man
   await f.actions.pauseDownloadTasks([b]);await flush()
   navigator.onLine=true;f.events.online();await flush();await flush()
   assert.equal(b.status,'pause');assert.deepEqual(f.started,['priority','normal'])
+})
+
+
+test('download preview and creation retain a pool-only Master tier when playback is disabled or declares only 128K',async t=>{
+  const selected={...song('pool-song','2M'),source:'tx'}
+  const pools=new Map([['user_api_pool',{status:true,apiInfo:{id:'user_api_pool',name:'Pool',sources:{tx:{type:'music',actions:['musicUrl'],qualitys:['master','128k']}},fakeApis:{tx:{getMusicUrl:(_,type)=>({promise:Promise.resolve({url:'https://example.invalid/pool',type})})}}}}]])
+  const f=fixture(t,{realWorker:true,list:[],pool:pools,playbackQualitys:{tx:['128k']},settings:{'common.apiSource.tx':'temp','download.loadBalance':true,'download.loadBalanceSources':['tx:user_api_pool']},url:async()=>{throw Error('unexpected playback URL')}})
+  let preview=await f.actions.previewDownloadTasks([selected],'master')
+  assert.equal(preview.count,1)
+  assert.equal(await f.actions.createDownloadTasks([selected],'master'),true)
+  assert.equal(f.created[0].metadata.quality,'master')
+  assert.equal(f.created[0].metadata.ext,'flac')
+  assert.match(f.created[0].id,/_master_flac$/)
+  await flush();await flush()
+  assert.equal(f.list[0].metadata.url,'https://example.invalid/pool')
+  f.settings['common.apiSource.tx']='user_api_default'
+  const second={...selected,id:'pool-song2'}
+  preview=await f.actions.previewDownloadTasks([second],'master',undefined,true)
+  assert.equal(preview.count,1)
+  assert.equal(await f.actions.createDownloadTasks([second],'master',undefined,true),true)
+  assert.equal(f.created[1].metadata.quality,'master')
 })

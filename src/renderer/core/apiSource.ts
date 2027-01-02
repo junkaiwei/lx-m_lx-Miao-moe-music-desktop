@@ -1,28 +1,50 @@
+import { reactive } from '@common/utils/vueTools'
+import { activeApi, activeIds, platforms, routeKey } from '@common/sourceRoutes'
 import { apiSource, qualityList, userApi } from '@renderer/store'
-import { appSetting, setApiSource, updateSetting } from '@renderer/store/setting'
+import { appSetting } from '@renderer/store/setting'
 import { removeUserApi, setUserApi as setUserApiAction } from '@renderer/utils/ipc'
-import musicSdk from '@renderer/utils/musicSdk'
-import apiSourceInfo from '@renderer/utils/musicSdk/api-source-info'
-import { isMusicFreeSource } from '@common/musicFree'
-import { getLxSourceFallback as findLxSourceFallback } from '@common/lxSources'
-import { formatError } from '@common/utils/errorMessage'
-
-export const getLxSourceFallback = (id: string) =>
-  findLxSourceFallback(id, userApi.list, apiSourceInfo)
+import { isLoadBalanceApiSelected } from '@common/downloadLoadBalance'
 
 export const removeLxSource = async(id: string) => {
-  if (appSetting['common.apiSource'] === id) {
-    const fallback = getLxSourceFallback(id)
-    await updateSetting({ 'common.apiSource': fallback?.id ?? '' })
-  }
   userApi.list = await removeUserApi([id])
 }
 
-let prevId = ''
-export const setUserApi = async(apiId: string, force = false) => {
-  if (prevId == apiId && !force && (userApi.status || userApi.message === 'initing')) return
-  prevId = apiId
-  if (window.lx.apiInitPromise[1]) {
+export const providerStatus = reactive(new Map<string, LX.UserApi.UserApiStatus>())
+// Extra custom sources loaded only for download load balancing report their
+// capabilities here; they are not used for playback/API routing.
+export const loadBalanceProviderStatus = reactive(new Map<string, LX.UserApi.UserApiStatus>())
+let revision = 0
+
+export const finishApiInit = () => {
+  const providers = activeIds(appSetting)
+  userApi.status = providers.some(id => providerStatus.get(id)?.status)
+  if (providers.some(id => !providerStatus.has(id))) return
+  userApi.message = userApi.status ? '' : providerStatus.get(providers[0])?.message
+  // A broken provider must not block unrelated platforms or built-in metadata.
+  if (!window.lx.apiInitPromise[1]) window.lx.apiInitPromise[2](true)
+}
+
+let lastLoadBalanceKey = ''
+export const setUserApi = async(force = false) => {
+  const key = routeKey(appSetting)
+  const lbKey = JSON.stringify([appSetting['download.loadBalance'], appSetting['download.loadBalanceSources']])
+  const balanceOnly = !force && key === apiSource.value && lbKey !== lastLoadBalanceKey
+  lastLoadBalanceKey = lbKey
+  if (!force && apiSource.value === key && !balanceOnly) return
+  const current = ++revision
+  const previous = apiSource.value ? JSON.parse(apiSource.value) as string[] : []
+  const apis = { ...userApi.apis }
+  const qualitys = { ...qualityList.value }
+  for (const [index, platform] of platforms.entries()) {
+    if (force || activeApi(appSetting, platform) !== previous[index]) {
+      Reflect.deleteProperty(apis, platform)
+      Reflect.deleteProperty(qualitys, platform)
+    }
+  }
+  userApi.apis = apis
+  qualityList.value = qualitys
+  apiSource.value = key
+  if (window.lx.apiInitPromise[1] && !balanceOnly) {
     window.lx.apiInitPromise[0] = new Promise<boolean>(resolve => {
       window.lx.apiInitPromise[1] = false
       window.lx.apiInitPromise[2] = (result: boolean) => {
@@ -31,35 +53,26 @@ export const setUserApi = async(apiId: string, force = false) => {
       }
     })
   }
-
-  if (/^user_api/.test(apiId)) {
-    qualityList.value = Object.fromEntries(Object.entries(qualityList.value).filter(([id]) => isMusicFreeSource(id)))
-    userApi.status = false
-    userApi.message = 'initing'
-
-    await setUserApiAction(apiId).then(() => {
-      if (prevId != apiId) return
-      apiSource.value = apiId
-    }).catch(err => {
-      if (prevId != apiId) return
-      if (!window.lx.apiInitPromise[1]) window.lx.apiInitPromise[2](false)
-      userApi.message = formatError(err, '', 'SOURCE_LOAD_FAILED')
-      // A synchronized script replacement keeps its ID even if runtime initialization fails.
-      if (force) return
-      console.log(err)
-      let api = apiSourceInfo.find(api => !api.disabled)
-      if (!api) return
-      apiSource.value = api.id
-      if (api.id != appSetting['common.apiSource']) setApiSource(api.id)
-    })
-  } else {
-    // @ts-expect-error
-    qualityList.value = { ...Object.fromEntries(Object.entries(qualityList.value).filter(([id]) => isMusicFreeSource(id))), ...(musicSdk.supportQuality[apiId] ?? {}) }
-    apiSource.value = apiId
-    void setUserApiAction(apiId)
-    if (!window.lx.apiInitPromise[1]) window.lx.apiInitPromise[2](true)
+  const keepStatus = new Map<string, LX.UserApi.UserApiStatus>()
+  for (const [id, status] of providerStatus) {
+    if (!force && status.status && activeIds(appSetting).includes(id)) keepStatus.set(id, status)
   }
-
-  if (prevId != apiId) return
-  if (apiId != appSetting['common.apiSource']) setApiSource(apiId)
+  providerStatus.clear()
+  for (const [id, status] of keepStatus) providerStatus.set(id, status)
+  for (const [id, status] of loadBalanceProviderStatus) {
+    if (force || !status.status || !isLoadBalanceApiSelected(appSetting, id)) loadBalanceProviderStatus.delete(id)
+  }
+  finishApiInit()
+  try {
+    // When only the load-balance pool changed, never reload active provider windows.
+    await setUserApiAction(force ? 'reload' : 'sync')
+  } catch (error) {
+    if (current !== revision) return
+    apiSource.value = null
+    for (const id of activeIds(appSetting)) providerStatus.set(id, { status: false, message: String(error) })
+    finishApiInit()
+    throw error
+  }
 }
+
+export const reloadUserApis = async() => setUserApi(true)

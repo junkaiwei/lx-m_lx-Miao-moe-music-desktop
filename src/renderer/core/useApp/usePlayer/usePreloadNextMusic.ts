@@ -5,6 +5,7 @@ import { musicInfo, playMusicInfo } from '@renderer/store/player/state'
 import { getNextPlayMusicInfo, playPreloadedNext, resetRandomNextMusicInfo } from '@renderer/core/player'
 import { getMusicUrl } from '@renderer/core/music'
 import { appSetting } from '@renderer/store/setting'
+import { activeApi, platforms } from '@common/sourceRoutes'
 import {
   cancelGaplessTransition,
   destroyGaplessEngine,
@@ -21,6 +22,7 @@ import { playbackSession } from '@renderer/core/player/playbackSession'
 let audio: HTMLAudioElement
 let cancelCheckMusicUrl: (() => void) | null = null
 let preloadController = new AbortController()
+const preloadSources = new Set<string>()
 const initAudio = () => {
   if (audio) return
   audio = new Audio()
@@ -67,12 +69,17 @@ const checkMusicUrl = async(url: string): Promise<boolean> => {
 
 const getAvailableMusicUrl = async(info: LX.Player.PlayMusicInfo, requestId: number) => {
   const signal = preloadController.signal
-  const url = await getMusicUrl({ musicInfo: info.musicInfo, signal }).catch(() => '')
+  preloadSources.clear()
+  preloadSources.add(('progress' in info.musicInfo ? info.musicInfo.metadata.musicInfo : info.musicInfo).source)
+  const onToggleSource = (candidate?: LX.Music.MusicInfoOnline) => {
+    if (candidate && requestId === preloadMusicInfo.requestId) preloadSources.add(candidate.source)
+  }
+  const url = await getMusicUrl({ musicInfo: info.musicInfo, signal, onToggleSource }).catch(() => '')
   if (requestId !== preloadMusicInfo.requestId) return ''
   if (await checkMusicUrl(url)) return url
   if (requestId !== preloadMusicInfo.requestId) return ''
 
-  const refreshedUrl = await getMusicUrl({ musicInfo: info.musicInfo, isRefresh: true, signal }).catch(() => '')
+  const refreshedUrl = await getMusicUrl({ musicInfo: info.musicInfo, isRefresh: true, signal, onToggleSource }).catch(() => '')
   if (requestId !== preloadMusicInfo.requestId) return ''
   return await checkMusicUrl(refreshedUrl) ? refreshedUrl : ''
 }
@@ -90,6 +97,7 @@ const resetPreloadInfo = () => {
   preloadController.abort()
   preloadController = new AbortController()
   preloadMusicInfo.requestId++
+  preloadSources.clear()
   cancelCheckMusicUrl?.()
   if (audio) {
     audio.removeAttribute('src')
@@ -173,6 +181,9 @@ export default () => {
   watch(() => appSetting['player.togglePlayMethod'], () => {
     resetRandomNextMusicInfo()
     invalidatePreload()
+  }, { flush: 'sync' })
+  watch(() => platforms.map(source => activeApi(appSetting, source)), (routes, previous) => {
+    if (platforms.some((source, index) => preloadSources.has(source) && routes[index] !== previous[index])) invalidatePreload()
   }, { flush: 'sync' })
   watch(() => appSetting['player.gaplessPlayback'], (enabled) => {
     if (enabled && preloadMusicInfo.url) setNextSongUrl(preloadMusicInfo.url)

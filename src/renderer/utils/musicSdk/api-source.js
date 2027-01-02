@@ -1,5 +1,7 @@
 import apiSourceInfo from './api-source-info'
-import { apiSource, userApi } from '@renderer/store'
+import { userApi } from '@renderer/store'
+import { appSetting } from '@renderer/store/setting'
+import { activeApi } from '@common/sourceRoutes'
 // import api_temp_kw from './kw/api-temp'
 // // import api_test_bd from './bd/api-test'
 // import api_test_tx from './tx/api-test'
@@ -28,13 +30,16 @@ for (const api of apiSourceInfo) {
   }
 }
 
-const getAPI = source => apiList[`${apiSource.value}_api_${source}`]
-
 const apis = source => {
-  if (/^user_api/.test(apiSource.value)) return userApi.apis[source]
-  let api = getAPI(source)
+  const id = activeApi(appSetting, source)
+  if (id.startsWith('user_api_')) {
+    const api = userApi.apis[source]
+    if (api && (typeof api.getMusicUrl === 'function' || typeof api.getPic === 'function')) return api
+    throw new Error(`Custom source is not ready for ${source}`)
+  }
+  const api = apiList[`${id}_api_${source}`]
   if (api) return api
-  throw new Error('Api is not found')
+  throw new Error('No custom source configured for ' + source)
 }
 
 export { apis, supportQuality }

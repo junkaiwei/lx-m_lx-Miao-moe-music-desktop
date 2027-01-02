@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { isMusicFreeSource, type MusicFreePlugin, type MusicFreeRecord } from '@common/musicFree'
 import { sourceError } from '../sourcePlugins/network'
+import { safeSourceUrl, type UpdateTarget } from '@common/userApiUpdates'
 
 export interface PluginStore {
   get: <T>(key: string) => T
@@ -24,6 +26,55 @@ export class MusicFreeManager {
     return task
   }
 
+  // Complete records (plaintext variables, script included) for WebDAV sync.
+  // The protected store has already decrypted variables when reading.
+  listRecordsForSync(): MusicFreeRecord[] {
+    return this.records().map(record => ({
+      ...record,
+      methods: [...record.methods],
+      primaryKey: [...record.primaryKey],
+      supportedSearchType: [...record.supportedSearchType],
+      userVariables: record.userVariables.map(item => ({ ...item })),
+      variables: { ...record.variables },
+    }))
+  }
+
+  // Capture and compare complete records inside the existing mutation queue.
+  async replaceRecords(records: MusicFreeRecord[], onReplaced?: () => void) {
+    return this.exclusive(async() => {
+      const previous = this.listRecordsForSync()
+      const next = JSON.parse(JSON.stringify(records)) as MusicFreeRecord[]
+      const isCurrent = () => isDeepStrictEqual(this.records(), next)
+      const replace = async(value: MusicFreeRecord[]) => {
+        await this.store.set('plugins', value)
+        try { onReplaced?.() } catch {}
+      }
+      await replace(next)
+      return {
+        isCurrent,
+        rollback: async() => this.exclusive(async() => {
+          if (isCurrent()) await replace(previous)
+        }),
+      }
+    })
+  }
+
+  async setSourceUrl(id: string, url: string): Promise<MusicFreePlugin[]> {
+    return this.exclusive(async() => {
+      const records = this.records()
+      const record = records.find(item => item.id === id)
+      if (!record) throw sourceError('MUSICFREE_NOT_INSTALLED', 'MusicFree 音源已移除或尚未安装')
+      const next = records.map(item => {
+        if (item.id !== id) return item
+        if (url) return { ...item, sourceUrl: url }
+        const { sourceUrl: _sourceUrl, ...rest } = item
+        return rest
+      })
+      await this.store.set('plugins', next)
+      return this.list()
+    })
+  }
+
   list() { return this.records().map(publicPlugin) }
   get(id: string) {
     const record = this.records().find(item => item.id === id)
@@ -31,14 +82,16 @@ export class MusicFreeManager {
     return record
   }
 
-  async import(script: string, inspect: Inspect, sourceUrl?: string): Promise<MusicFreePlugin> {
+  async import(script: string, inspect: Inspect, sourceUrl?: string, target?: UpdateTarget): Promise<MusicFreePlugin> {
     if (typeof script !== 'string' || !script.trim() || Buffer.byteLength(script) > 2 * 1024 * 1024) throw sourceError('MUSICFREE_SCRIPT_INVALID', 'MusicFree 插件应为不超过 2 MiB 的 JavaScript 文件')
     const metadata = await inspect(script.replace(/^\uFEFF/, ''), {})
     const id = `musicfree_${createHash('sha256').update(metadata.name).digest('hex').slice(0, 24)}` as const
     return this.exclusive(async() => {
       const records = this.records()
       const previous = records.find(item => item.id === id)
-      const record: MusicFreeRecord = { ...metadata, id, script: script.replace(/^\uFEFF/, ''), enabled: previous?.enabled ?? true, variables: previous?.variables ?? {}, ...(sourceUrl ? { sourceUrl } : {}) }
+      if (target && (id !== target.id || previous?.name !== metadata.name || previous.version !== target.version || metadata.version !== target.nextVersion || records.filter(item => item.id === id).length !== 1)) throw sourceError('MUSICFREE_CHANGED', '插件身份或版本不符，未安装')
+      if (!previous && records.length >= 40) throw sourceError('MUSICFREE_PLUGIN_LIMIT', '最多导入 40 个 MusicFree 音源')
+      const record: MusicFreeRecord = { ...metadata, id, script: script.replace(/^\uFEFF/, ''), enabled: previous?.enabled ?? true, variables: previous?.variables ?? {}, ...(sourceUrl ? { sourceUrl: safeSourceUrl(sourceUrl) } : {}) }
       await this.store.set('plugins', [...records.filter(item => item.id !== id), record])
       return publicPlugin(record)
     })

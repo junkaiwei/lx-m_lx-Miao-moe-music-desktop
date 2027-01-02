@@ -26,8 +26,14 @@
           {{ getTypeName(quality.type) }}{{ getQualitySizeLabel(quality) }}
         </base-btn>
         <base-btn v-if="isQualityPending" :class="$style.btn" disabled>{{ $t('loading') }}</base-btn>
+        <div v-else-if="unconfirmedQualities.length" :class="$style.hint" role="status">
+          {{ $t('download__quality_unconfirmed') }}
+          <div :class="$style.tiers">
+            <span v-for="type in unconfirmedQualities" :key="type">{{ type === 'flac24bit' ? 'FLAC 24Bit' : type.replace('_', ' ').toUpperCase() }}</span>
+          </div>
+        </div>
         <p v-if="qualityLookupFailed" :class="$style.hint" role="status">{{ $t('download__quality_lookup_failed') }}</p>
-        <base-btn v-if="qualityLookupFailed" min :class="$style.btn" @click="refreshQuality(true)">{{ $t('reload') }}</base-btn>
+        <base-btn v-if="canRetrySizes" min :class="$style.btn" @click="refreshQuality(true)">{{ $t('reload') }}</base-btn>
       </template>
     </main>
   </material-modal>
@@ -35,17 +41,19 @@
 
 <script>
 import { qualityList } from '@renderer/store'
+import { isPlaybackSourceEnabled } from '@common/sourceRoutes'
+import { canDownloadFromSource, getDownloadQualitys } from '@renderer/core/downloadLoadBalance'
 import { appSetting } from '@renderer/store/setting'
 import { createDownloadTasks, findDownloadTask, redownloadDownloadTask } from '@renderer/store/download/action'
 import { toNewMusicInfo, toOldMusicInfo } from '@renderer/utils'
 import musicSdk from '@renderer/utils/musicSdk'
-import { fetchAndApplyDetailedQuality } from '@renderer/utils/musicSdk/wy/musicDetail'
+import { fetchPlatformDetailedQuality } from '@renderer/utils/qualityDetail'
 import { recordDetailedQuality } from '@renderer/core/music/qualityProbe'
 import { getMusicUrl as getStoredMusicUrl } from '@renderer/utils/ipc'
 import { getAudioFileSize } from '@renderer/utils/request'
 import { awaitRequest, getRequestSignal, withRequestDeadline } from '@renderer/utils/requestContext'
 import { sizeFormate } from '@common/utils/common'
-import { getDownloadQualityOptions, isExtraDownloadQuality, mergeMatchedSearchQuality, shouldRefreshDownloadQuality } from './downloadQuality'
+import { getDownloadQualityOptions, getUnconfirmedQualities, isExtraDownloadQuality, mergeMatchedSearchQuality, shouldRefreshDownloadQuality } from './downloadQuality'
 
 export default {
   props: {
@@ -75,11 +83,6 @@ export default {
     },
   },
   emits: ['update:show'],
-  setup() {
-    return {
-      qualityList,
-    }
-  },
   data() {
     return {
       starting: false,
@@ -102,19 +105,33 @@ export default {
       return this.resolvedMusicInfo || this.musicInfo || {}
     },
     sourceQualityList() {
-      return this.qualityList[this.info.source] || []
+      return getDownloadQualitys(this.musicInfo?.source) ?? []
+    },
+    canRetrySizes() {
+      return !this.refreshingQuality && !Object.values(this.qualitySizeLoading).some(Boolean) &&
+        (this.qualityLookupFailed || this.qualitys.some(item => !item.size))
+    },
+    unconfirmedQualities() {
+      // Vue unwraps these computed properties to arrays on the component instance.
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      return getUnconfirmedQualities(this.sourceQualityList, this.qualitys)
     },
     isQualityPending() {
       // 正在查询/补全音质时，未确认的高档位先不展示，留一个加载占位
       return this.refreshingQuality
     },
     qualitys() {
+      if (!canDownloadFromSource(this.musicInfo?.source)) return []
       // eslint-disable-next-line @typescript-eslint/unbound-method
       const options = getDownloadQualityOptions(this.info, this.sourceQualityList).map(quality => ({
         ...quality,
         size: quality.size || this.qualitySizes[quality.type] || null,
       }))
-      return this.isQualityPending ? options.filter(quality => !isExtraDownloadQuality(quality.type)) : options
+      if (!this.isQualityPending) return options
+      // 未声明档位的源仍需等元数据补全；自定义源声明的档位已知，立即展示可选，
+      // 元数据查询只用来补充大小，不再临时隐藏高档位。
+      if (this.sourceQualityList.length) return options
+      return options.filter(quality => !isExtraDownloadQuality(quality.type))
     },
   },
   watch: {
@@ -155,7 +172,7 @@ export default {
       const controller = new AbortController()
       this.qualityLookupController = controller
       let resolved = musicInfo
-      if (shouldRefreshDownloadQuality(musicInfo, this.sourceQualityList, this.listId || this.resolveQualityFromSearch)) {
+      if (forceRefresh || shouldRefreshDownloadQuality(musicInfo, this.sourceQualityList, this.listId || this.resolveQualityFromSearch)) {
         const searchSource = musicSdk[musicInfo.source]?.musicSearch
         const search = searchSource?.search
         if (typeof search == 'function') {
@@ -181,11 +198,15 @@ export default {
           }
         }
       }
-      // 网易云官方详情接口直接给出 master/atmos/hires 的字节数，比逐档 HEAD 探测稳定
-      if (resolved.source === 'wy' && !resolved.meta?._full) {
+      if (this.qualityLookupController !== controller || !this.show) return
+      this.resolvedMusicInfo = resolved
+      const missing = getDownloadQualityOptions(resolved, this.sourceQualityList).some(item => !item.size)
+      if (['wy', 'tx', 'kg', 'mg'].includes(resolved.source) && (missing || !this.sourceQualityList.length || forceRefresh)) {
         const baseInfo = resolved
         if (this.qualityLookupController === controller) this.refreshingQuality = true
-        resolved = await fetchAndApplyDetailedQuality(baseInfo).catch(() => baseInfo)
+        resolved = await withRequestDeadline(8000, async() => fetchPlatformDetailedQuality(baseInfo, forceRefresh || missing), controller.signal).catch(() => baseInfo)
+        if (this.qualityLookupController !== controller || !this.show) return
+        if (resolved !== baseInfo && resolved.meta?._full) this.qualityLookupFailed = false
         if (this.qualityLookupController === controller) this.refreshingQuality = false
       }
       if (this.qualityLookupController !== controller || !this.show) return
@@ -195,34 +216,50 @@ export default {
     },
     async refreshExtendedSizes(controller) {
       const musicInfo = this.info
-      const missing = getDownloadQualityOptions(musicInfo, this.sourceQualityList)
-        .filter(quality => isExtraDownloadQuality(quality.type) && !quality.size)
+      // The dialog's missing-size probes still use the active playback API.
+      // Download-only pool tiers use the platform metadata or an unknown size.
+      const playback = isPlaybackSourceEnabled(appSetting, musicInfo.source) ? qualityList.value[musicInfo.source] : undefined
+      const missing = playback
+        ? getDownloadQualityOptions(musicInfo, this.sourceQualityList).filter(quality => !quality.size && (!playback.length || playback.includes(quality.type)))
+        : []
       this.qualitySizeLoading = Object.fromEntries(missing.map(({ type }) => [type, true]))
-      await Promise.all(missing.map(async({ type }) => {
-        let bytes = null
-        try {
-          bytes = await withRequestDeadline(10000, async() => {
-            const signal = getRequestSignal()
-            const cachedUrl = await awaitRequest(getStoredMusicUrl(musicInfo, type)).catch(() => null)
-            if (signal.aborted) return null
-            if (cachedUrl) {
-              const cachedSize = await getAudioFileSize(cachedUrl, signal).catch(() => null)
-              if (cachedSize) return cachedSize
-            }
-            const result = await awaitRequest(musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), type))
-            if (result?.type !== type || !result.url) return null
-            return getAudioFileSize(result.url, signal)
-          }, controller.signal)
-        } catch {}
-        if (this.qualityLookupController !== controller || !this.show) return
-        if (bytes) this.qualitySizes = { ...this.qualitySizes, [type]: sizeFormate(bytes) }
-        this.qualitySizeLoading = { ...this.qualitySizeLoading, [type]: false }
-      }))
+      // Limit concurrency to 2 so probing HEAD sizes never hammers the custom source
+      // or delays download dialog opening; stop early on abort or close.
+      const queue = [...missing]
+      // Vue proxies nested in types/_types cannot be structured-cloned by Electron IPC.
+      const song = queue.length ? JSON.parse(JSON.stringify(toOldMusicInfo(musicInfo))) : null
+      const workers = Array.from({ length: Math.min(2, queue.length) }, async() => {
+        while (queue.length) {
+          if (controller.signal.aborted || this.qualityLookupController !== controller || !this.show) return
+          const { type } = queue.shift()
+          let bytes = null
+          try {
+            bytes = await withRequestDeadline(8000, async() => {
+              const reqSignal = getRequestSignal()
+              const cachedUrl = await awaitRequest(getStoredMusicUrl(musicInfo, type)).catch(() => null)
+              if (reqSignal.aborted) return null
+              if (cachedUrl) {
+                const cachedSize = await getAudioFileSize(cachedUrl, reqSignal).catch(() => null)
+                if (cachedSize) return cachedSize
+              }
+              // For active custom sources, request via their API (not only musicSdk default routing)
+              // so extended tiers are probed against the configured source.
+              const result = await awaitRequest(musicSdk[musicInfo.source].getMusicUrl(song, type))
+              if (!result?.url || (result.type && result.type !== type)) return null
+              if (result.sizeBytes > 0) return result.sizeBytes
+              return getAudioFileSize(result.url, reqSignal)
+            }, controller.signal)
+          } catch {}
+          if (this.qualityLookupController !== controller || !this.show) return
+          if (bytes) this.qualitySizes = { ...this.qualitySizes, [type]: sizeFormate(bytes) }
+          this.qualitySizeLoading = { ...this.qualitySizeLoading, [type]: false }
+        }
+      })
+      await Promise.all(workers)
     },
     getQualitySizeLabel(quality) {
       if (quality.size) return ` - ${String(quality.size).toUpperCase()}`
-      if (!isExtraDownloadQuality(quality.type)) return ''
-      return ` - ${this.$t(this.qualitySizeLoading[quality.type] ? 'loading' : 'download__size_unknown')}`
+      return ` - ${this.$t(this.refreshingQuality || this.qualitySizeLoading[quality.type] ? 'loading' : 'download__size_unknown')}`
     },
     async handleClick(quality) {
       if (this.starting) return
@@ -241,6 +278,17 @@ export default {
       this.starting = true
       try {
         const musicInfo = JSON.parse(JSON.stringify(this.info))
+        // Preserve probed sizes (qualitySizes) into meta._qualitys so the download
+        // size check can compare against them when enabled.
+        for (const [type, size] of Object.entries(this.qualitySizes || {})) {
+          if (!size) continue
+          if (!musicInfo.meta) musicInfo.meta = {}
+          if (!musicInfo.meta._qualitys) musicInfo.meta._qualitys = {}
+          musicInfo.meta._qualitys[type] = { ...musicInfo.meta._qualitys[type], size }
+          const row = musicInfo.meta.qualitys?.find(item => item.type === type)
+          if (row) row.size = size
+          else if (Array.isArray(musicInfo.meta.qualitys)) musicInfo.meta.qualitys.push({ type, size })
+        }
         if (await createDownloadTasks([musicInfo], quality, this.listId)) this.$emit('update:show', false)
       } finally { this.starting = false }
     },
@@ -297,7 +345,7 @@ export default {
   overflow-y: auto;
   display: flex;
   flex-flow: column nowrap;
-  justify-content: center;
+  > * { flex-shrink: 0; }
   h2 {
     font-size: 13px;
     color: var(--color-font);
@@ -319,6 +367,18 @@ export default {
   color: var(--color-font-label);
   font-size: 12px;
   text-align: center;
+}
+.tiers {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  span {
+    padding: 3px 6px;
+    border: 1px solid currentColor;
+    border-radius: 4px;
+  }
 }
 
 </style>
