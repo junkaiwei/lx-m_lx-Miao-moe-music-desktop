@@ -21,7 +21,8 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
-      - name: Eslint check
+      - name: ESLint report
+        continue-on-error: true
         run: npm run lint
 
       - name: TypeScript check

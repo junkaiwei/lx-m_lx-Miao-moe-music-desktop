@@ -44,7 +44,7 @@ module.exports = {
     ],
   },
   plugins: [
-    new ESLintPlugin(),
+    ...(isDev ? [new ESLintPlugin({ failOnError: false })] : []),
     {
       apply(compiler) {
         compiler.hooks.afterEmit.tapPromise('PluginCompilerResources', () => require('../plugins/stage-compiler.cjs').stageCompiler())

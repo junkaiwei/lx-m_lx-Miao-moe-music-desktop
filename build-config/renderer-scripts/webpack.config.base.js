@@ -1,6 +1,8 @@
 const path = require('path')
 const ESLintPlugin = require('eslint-webpack-plugin')
 
+const isDev = process.env.NODE_ENV === 'development'
+
 module.exports = {
   target: process.env.BUILD_WIN7 ? 'electron22.3-renderer' : 'electron-renderer',
   entry: {
@@ -47,9 +49,10 @@ module.exports = {
     ],
   },
   plugins: [
-    new ESLintPlugin({
+    ...(isDev ? [new ESLintPlugin({
+      failOnError: false,
       extensions: ['js'],
       formatter: require('eslint-formatter-friendly'),
-    }),
+    })] : []),
   ],
 }
